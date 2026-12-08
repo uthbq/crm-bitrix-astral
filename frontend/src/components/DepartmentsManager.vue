@@ -151,7 +151,7 @@
                                     <span class="member-sub">{{ member.login }} · ID {{ member.bitrix_id || '—' }}</span>
                                     <span class="member-role">{{ roleLabel(member.role) }}</span>
                                     <span :class="['badge', member.qualification === 'ведущий' ? 'purple' : 'gray']">
-                                        {{ member.qualification === 'ведущий' ? '59 сек' : '44 сек' }}
+                                        {{ member.qualification === 'ведущий' ? '59 сек' : '45 сек' }}
                                     </span>
                                 </div>
                                 <button @click="removeMember(member.id)" class="btn-remove-member">Убрать ✖</button>
@@ -167,8 +167,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-
-const API = 'http://localhost:3000/api';
+import { API } from '../api';
 
 interface Department { id: number; name: string; members_count: number; }
 interface User {
@@ -253,7 +252,6 @@ const filteredAvailableUsers = computed(() =>
     availableUsers.value.filter(u => matches(u, userSearch.value))
 );
 
-// Сотрудники портала, которых нет в локальной базе
 const missingPortalUsers = computed(() => {
     const known = new Set(users.value.map(u => u.bitrix_id).filter(Boolean));
     return portalUsers.value.filter(u => u.id && !known.has(u.id));
@@ -299,7 +297,7 @@ const loadData = async () => {
         if (selectedDept.value) {
             selectedDept.value = departments.value.find(d => d.id === selectedDept.value!.id) || null;
         }
-    } catch (e) {
+    } catch {
         showToast('Нет связи с сервером', 'error');
     } finally {
         loading.value = false;
@@ -325,7 +323,7 @@ const loadPortalUsers = async () => {
                 ? 'Сессия истекла — войдите заново.'
                 : 'Не удалось загрузить сотрудников портала.';
         }
-    } catch (e) {
+    } catch {
         portalError.value = 'Сервер недоступен для загрузки сотрудников портала.';
     }
 };
@@ -343,7 +341,7 @@ const createDepartment = async () => {
             await loadData();
             showToast('Отдел создан');
         } else showToast(data.error || 'Ошибка создания', 'error');
-    } catch (e) { showToast('Нет связи с сервером', 'error'); }
+    } catch { showToast('Нет связи с сервером', 'error'); }
 };
 
 const deleteDepartment = async (id: number) => {
@@ -359,7 +357,7 @@ const deleteDepartment = async (id: number) => {
             await loadData();
             showToast('Отдел удалён');
         }
-    } catch (e) { showToast('Нет связи с сервером', 'error'); }
+    } catch { showToast('Нет связи с сервером', 'error'); }
 };
 
 const selectDepartment = (dept: Department) => {
@@ -391,7 +389,7 @@ const updateDepartmentMembers = async (newMemberIds: number[], successText: stri
             await loadData();
             showToast(successText);
         } else showToast((await res.json()).error || 'Ошибка сохранения', 'error');
-    } catch (e) { showToast('Нет связи с сервером', 'error'); }
+    } catch { showToast('Нет связи с сервером', 'error'); }
 };
 
 const addSelectedMembers = async () => {
@@ -436,7 +434,7 @@ const createAndAdd = async (u: PortalUser) => {
         } else {
             showToast(data.error || 'Ошибка создания', 'error');
         }
-    } catch (e) {
+    } catch {
         showToast('Нет связи с сервером', 'error');
     } finally {
         creatingId.value = null;

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { API } from '../api';
 
-const API = 'http://localhost:3000/api';
+const PAGE_SIZE = 50;
 
 const products = ref<any[]>([]);
 const bases = ref<any[]>([]);
@@ -14,6 +15,7 @@ const syncStatus = ref<any>(null);
 const activeTab = ref<'bases' | 'products' | 'segments' | 'reasons' | 'okved' | 'rules'>('bases');
 const syncLoading = ref(false);
 const segmentsSyncLoading = ref(false);
+const okvedLoading = ref(false);
 
 const searchBases = ref('');
 const searchProducts = ref('');
@@ -21,12 +23,30 @@ const searchSegments = ref('');
 const searchReasons = ref('');
 const searchOkved = ref('');
 
+const limits = reactive({
+    bases: PAGE_SIZE,
+    products: PAGE_SIZE,
+    segments: PAGE_SIZE,
+    reasons: PAGE_SIZE,
+    okved: PAGE_SIZE
+});
+
+watch(searchBases, () => { limits.bases = PAGE_SIZE; });
+watch(searchProducts, () => { limits.products = PAGE_SIZE; });
+watch(searchSegments, () => { limits.segments = PAGE_SIZE; });
+watch(searchReasons, () => { limits.reasons = PAGE_SIZE; });
+watch(searchOkved, () => { limits.okved = PAGE_SIZE; });
+
 const newBaseName = ref('');
 const newBaseProductId = ref<number | ''>('');
 const newProduct = reactive({ name: '', bitrix_id: null as number | null, product_group: '' });
 const newSegment = reactive({ name: '', entity: 'lead' });
 const newReasonName = ref('');
 const newOkved = reactive({ code: '', name: '' });
+
+// Выбор основного продукта только для одной активной строки базы (вместо 300k <option>)
+const editingBaseId = ref<number | null>(null);
+const baseProductSearch = ref('');
 
 const editingProductId = ref<number | null>(null);
 const editProduct = reactive({ name: '', bitrix_id: null as number | null, product_group: '' });
@@ -63,25 +83,7 @@ const vocab: Record<string, string> = {
     quality_leads: 'Кач. лиды', paid_deals: 'Оплаты', transfers: 'Передачи',
     unique_leads: 'Взято в работу', total_calls: 'Все наборы', valid_conversations: 'Разговоры'
 };
-const okvedLoading = ref(false);
 
-const loadOkvedNames = async () => {
-    okvedLoading.value = true;
-    try {
-        const res = await fetch(`${API}/okved/load-names`);
-        const data = await res.json();
-        if (res.ok) {
-            await loadOkved();
-            showToast(`Загружено названий: ${data.updated || 0}`);
-        } else {
-            showToast(data.error || 'Ошибка загрузки', 'error');
-        }
-    } catch {
-        showToast('Нет связи с сервером', 'error');
-    } finally {
-        okvedLoading.value = false;
-    }
-};
 const tabs = [
     { key: 'bases' as const, icon: 'fa-folder-tree', label: 'Базы', count: () => bases.value.length },
     { key: 'products' as const, icon: 'fa-boxes-stacked', label: 'Продукты', count: () => products.value.length },
@@ -106,6 +108,11 @@ const b24Link = (dealId: any): string => {
     return base ? `${base}/crm/deal/details/${dealId}/` : '';
 };
 
+const productsById = computed(() => {
+    const map: Record<number, any> = {};
+    for (const p of products.value) map[p.id] = p;
+    return map;
+});
 const basesWithoutProduct = computed(() => bases.value.filter(b => !b.main_product_id).length);
 const okvedWithoutName = computed(() => okvedList.value.filter(o => !o.name).length);
 const basesByName = computed(() => new Set(bases.value.map(b => b.name.trim().toLowerCase())));
@@ -119,23 +126,40 @@ const filteredBases = computed(() => {
     const q = searchBases.value.trim().toLowerCase();
     return q ? bases.value.filter(b => b.name.toLowerCase().includes(q)) : bases.value;
 });
+const visibleBases = computed(() => filteredBases.value.slice(0, limits.bases));
+
 const filteredProducts = computed(() => {
     const q = searchProducts.value.trim().toLowerCase();
     return q ? products.value.filter(p =>
         [p.name, p.product_group, p.bitrix_id].some(v => String(v ?? '').toLowerCase().includes(q))
     ) : products.value;
 });
+const visibleProducts = computed(() => filteredProducts.value.slice(0, limits.products));
+
 const filteredSegments = computed(() => {
     const q = searchSegments.value.trim().toLowerCase();
     return q ? segments.value.filter(s => s.name.toLowerCase().includes(q)) : segments.value;
 });
+const visibleSegments = computed(() => filteredSegments.value.slice(0, limits.segments));
+
 const filteredReasons = computed(() => {
     const q = searchReasons.value.trim().toLowerCase();
     return q ? reasons.value.filter(r => r.name.toLowerCase().includes(q)) : reasons.value;
 });
+const visibleReasons = computed(() => filteredReasons.value.slice(0, limits.reasons));
+
 const filteredOkved = computed(() => {
     const q = searchOkved.value.trim().toLowerCase();
     return q ? okvedList.value.filter(o => [o.code, o.name].some(v => String(v ?? '').toLowerCase().includes(q))) : okvedList.value;
+});
+const visibleOkved = computed(() => filteredOkved.value.slice(0, limits.okved));
+
+const pickerProducts = computed(() => {
+    const q = baseProductSearch.value.trim().toLowerCase();
+    const list = q
+        ? products.value.filter(p => String(p.name || '').toLowerCase().includes(q))
+        : products.value;
+    return list.slice(0, 60);
 });
 
 const excludedPreview = computed(() => {
@@ -159,6 +183,24 @@ const loadReasons = async () => { try { const r = await fetch(`${API}/refusal-re
 const loadOkved = async () => { try { const r = await fetch(`${API}/okved`); if (r.ok) okvedList.value = await r.json(); } catch {} };
 const loadRules = async () => { try { const r = await fetch(`${API}/conversions`); if (r.ok) rules.value = await r.json(); } catch {} };
 const loadSyncStatus = async () => { try { const r = await fetch(`${API}/sync-status`); if (r.ok) syncStatus.value = await r.json(); } catch {} };
+
+const loadOkvedNames = async () => {
+    okvedLoading.value = true;
+    try {
+        const res = await fetch(`${API}/okved/load-names`);
+        const data = await res.json();
+        if (res.ok) {
+            await loadOkved();
+            showToast(`Загружено названий: ${data.updated || 0}`);
+        } else {
+            showToast(data.error || 'Ошибка загрузки', 'error');
+        }
+    } catch {
+        showToast('Нет связи с сервером', 'error');
+    } finally {
+        okvedLoading.value = false;
+    }
+};
 
 const triggerProductsSync = async () => {
     syncLoading.value = true;
@@ -188,25 +230,41 @@ const addBase = async () => {
     } catch { showToast('Нет связи с сервером', 'error'); }
 };
 
-const updateBaseProduct = async (base: any) => {
+const openBaseProductPicker = (base: any) => {
+    if (editingBaseId.value === base.id) {
+        editingBaseId.value = null;
+        return;
+    }
+    editingBaseId.value = base.id;
+    baseProductSearch.value = '';
+};
+
+const pickBaseProduct = async (base: any, productId: number | null) => {
+    editingBaseId.value = null;
+    if (base.main_product_id === productId) return;
+    const prevId = base.main_product_id;
+    const prevName = base.main_product_name;
+    base.main_product_id = productId;
+    base.main_product_name = productId ? (productsById.value[productId]?.name || null) : null;
     try {
         const res = await fetch(`${API}/bases/${base.id}`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ main_product_id: base.main_product_id || null })
+            body: JSON.stringify({ main_product_id: productId })
         });
         const data = await res.json();
         if (res.ok) {
-            base.main_product_name = products.value.find((p: any) => p.id === base.main_product_id)?.name || null;
-            showToast(base.main_product_id
+            showToast(productId
                 ? 'Основной продукт сохранён. Кросс-продажи пересчитаны по товарам.'
                 : 'Основной продукт снят. Кросс-продажи по базе больше не определяются.');
         } else {
+            base.main_product_id = prevId;
+            base.main_product_name = prevName;
             showToast(data.error || 'Ошибка сохранения', 'error');
-            await loadBases();
         }
     } catch {
+        base.main_product_id = prevId;
+        base.main_product_name = prevName;
         showToast('Нет связи с сервером', 'error');
-        await loadBases();
     }
 };
 
@@ -215,6 +273,7 @@ const deleteBase = async (base: any) => {
     try {
         const res = await fetch(`${API}/bases/${base.id}`, { method: 'DELETE' });
         if (res.ok) {
+            if (editingBaseId.value === base.id) editingBaseId.value = null;
             await Promise.all([loadBases(), loadRules()]);
             showToast('База удалена');
         } else showToast((await res.json()).error || 'Ошибка удаления', 'error');
@@ -470,7 +529,7 @@ const download = (csv: string, filename: string) => {
 const exportBases = () => {
     let csv = 'ID;База;Основной продукт;Bitrix ID продукта;Правило конверсии;Версия\n';
     filteredBases.value.forEach((b: any) => {
-        const p = products.value.find(x => x.id === b.main_product_id);
+        const p = b.main_product_id ? productsById.value[b.main_product_id] : null;
         const rule = rulesByBase.value[b.id];
         csv += [b.id, b.name, p?.name || 'не назначен', p?.bitrix_id || '',
             rule ? `${vocab[rule.numerator]} / ${vocab[rule.denominator]}` : 'по умолчанию',
@@ -565,8 +624,8 @@ onMounted(() => {
         <div v-if="activeTab === 'bases'" class="dm-card">
             <h3><i class="fas fa-folder-tree"></i> Базы для прозвона</h3>
             <p class="dm-note">
-                Основной продукт базы задаётся прямо в таблице и сохраняется сразу. Кросс-продажи пересчитываются
-                по уже загруженным товарам мгновенно, без ожидания синхронизации.
+                Нажмите на продукт в строке, чтобы назначить или изменить основной продукт базы. Кросс-продажи пересчитываются
+                по уже загруженным товарам мгновенно.
             </p>
             <div class="dm-add-form">
                 <div class="dm-field-input">
@@ -587,6 +646,9 @@ onMounted(() => {
                     <i class="fas fa-magnifying-glass"></i>
                     <input v-model="searchBases" placeholder="Поиск базы…" />
                 </div>
+                <span class="dm-muted" style="font-size: 12px;">
+                    Показано {{ visibleBases.length }} из {{ filteredBases.length }}
+                </span>
                 <button @click="exportBases" class="dm-btn-export" :disabled="filteredBases.length === 0">
                     <i class="fas fa-file-export"></i> CSV
                 </button>
@@ -600,16 +662,32 @@ onMounted(() => {
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-if="filteredBases.length === 0"><td colspan="6" class="dm-empty">Базы не найдены</td></tr>
-                        <tr v-for="base in filteredBases" :key="base.id">
+                        <tr v-if="visibleBases.length === 0"><td colspan="6" class="dm-empty">Базы не найдены</td></tr>
+                        <tr v-for="base in visibleBases" :key="base.id">
                             <td class="dm-muted">{{ base.id }}</td>
                             <td><strong>{{ base.name }}</strong></td>
-                            <td>
-                                <select class="dm-inline-select" v-model="base.main_product_id"
-                                        @change="updateBaseProduct(base)">
-                                    <option :value="null">— не назначен —</option>
-                                    <option v-for="p in products" :key="p.id" :value="p.id">{{ p.name }}</option>
-                                </select>
+                            <td class="dm-picker-cell">
+                                <button v-if="editingBaseId !== base.id" @click="openBaseProductPicker(base)" class="dm-pick-btn">
+                                    <span :class="{ 'dm-muted': !base.main_product_id }">
+                                        {{ base.main_product_name || productsById[base.main_product_id]?.name || '— не назначен —' }}
+                                    </span>
+                                    <i class="fas fa-pen dm-pick-icon"></i>
+                                </button>
+                                <div v-else class="dm-inline-picker">
+                                    <div class="dm-picker-head">
+                                        <input v-model="baseProductSearch" placeholder="Найти продукт…" class="dm-picker-input" autofocus />
+                                        <button @click="pickBaseProduct(base, null)" class="dm-btn-cancel" title="Снять продукт">Снять</button>
+                                        <button @click="editingBaseId = null" class="dm-btn-icon" title="Закрыть"><i class="fas fa-xmark"></i></button>
+                                    </div>
+                                    <div class="dm-picker-list">
+                                        <div v-for="p in pickerProducts" :key="p.id"
+                                             :class="['dm-picker-item', { selected: base.main_product_id === p.id }]"
+                                             @click="pickBaseProduct(base, p.id)">
+                                            {{ p.name }}
+                                        </div>
+                                        <div v-if="pickerProducts.length === 0" class="dm-picker-empty">Ничего не найдено</div>
+                                    </div>
+                                </div>
                             </td>
                             <td>
                                 <span v-if="base.main_product_id" class="dm-badge ok">
@@ -633,6 +711,11 @@ onMounted(() => {
                         </tr>
                     </tbody>
                 </table>
+            </div>
+            <div v-if="filteredBases.length > limits.bases" class="dm-more">
+                <button class="dm-btn-more" @click="limits.bases += PAGE_SIZE">
+                    Показать ещё {{ Math.min(PAGE_SIZE, filteredBases.length - limits.bases) }} (осталось {{ filteredBases.length - limits.bases }})
+                </button>
             </div>
         </div>
 
@@ -662,6 +745,9 @@ onMounted(() => {
                     <i class="fas fa-magnifying-glass"></i>
                     <input v-model="searchProducts" placeholder="Поиск по названию, группе, Bitrix ID…" />
                 </div>
+                <span class="dm-muted" style="font-size: 12px;">
+                    Показано {{ visibleProducts.length }} из {{ filteredProducts.length }}
+                </span>
                 <button @click="exportProducts" class="dm-btn-export" :disabled="filteredProducts.length === 0">
                     <i class="fas fa-file-export"></i> CSV
                 </button>
@@ -675,8 +761,8 @@ onMounted(() => {
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-if="filteredProducts.length === 0"><td colspan="6" class="dm-empty">Продукты не найдены</td></tr>
-                        <tr v-for="p in filteredProducts" :key="p.id">
+                        <tr v-if="visibleProducts.length === 0"><td colspan="6" class="dm-empty">Продукты не найдены</td></tr>
+                        <tr v-for="p in visibleProducts" :key="p.id">
                             <td class="dm-muted">{{ p.id }}</td>
                             <template v-if="editingProductId === p.id">
                                 <td><div class="dm-field-input"><input v-model="editProduct.name" class="dm-inline-input" /></div></td>
@@ -712,6 +798,11 @@ onMounted(() => {
                     </tbody>
                 </table>
             </div>
+            <div v-if="filteredProducts.length > limits.products" class="dm-more">
+                <button class="dm-btn-more" @click="limits.products += PAGE_SIZE">
+                    Показать ещё {{ Math.min(PAGE_SIZE, filteredProducts.length - limits.products) }} (осталось {{ filteredProducts.length - limits.products }})
+                </button>
+            </div>
         </div>
 
         <div v-if="activeTab === 'segments'" class="dm-card">
@@ -745,6 +836,9 @@ onMounted(() => {
                     <i class="fas fa-magnifying-glass"></i>
                     <input v-model="searchSegments" placeholder="Поиск сегмента…" />
                 </div>
+                <span class="dm-muted" style="font-size: 12px;">
+                    Показано {{ visibleSegments.length }} из {{ filteredSegments.length }}
+                </span>
             </div>
             <div class="dm-scroll">
                 <table class="dm-table">
@@ -752,8 +846,8 @@ onMounted(() => {
                         <tr><th>ID</th><th>Название</th><th>Сущность</th><th>База</th><th style="width: 50px;"></th></tr>
                     </thead>
                     <tbody>
-                        <tr v-if="filteredSegments.length === 0"><td colspan="5" class="dm-empty">Сегменты не найдены</td></tr>
-                        <tr v-for="s in filteredSegments" :key="s.id">
+                        <tr v-if="visibleSegments.length === 0"><td colspan="5" class="dm-empty">Сегменты не найдены</td></tr>
+                        <tr v-for="s in visibleSegments" :key="s.id">
                             <td class="dm-muted">{{ s.id }}</td>
                             <td><strong>{{ s.name }}</strong></td>
                             <td><span class="dm-badge gray">{{ entityLabel(s.entity) }}</span></td>
@@ -771,6 +865,11 @@ onMounted(() => {
                         </tr>
                     </tbody>
                 </table>
+            </div>
+            <div v-if="filteredSegments.length > limits.segments" class="dm-more">
+                <button class="dm-btn-more" @click="limits.segments += PAGE_SIZE">
+                    Показать ещё {{ Math.min(PAGE_SIZE, filteredSegments.length - limits.segments) }} (осталось {{ filteredSegments.length - limits.segments }})
+                </button>
             </div>
         </div>
 
@@ -796,8 +895,8 @@ onMounted(() => {
                 <table class="dm-table">
                     <thead><tr><th>ID</th><th>Причина</th><th style="width: 90px;"></th></tr></thead>
                     <tbody>
-                        <tr v-if="filteredReasons.length === 0"><td colspan="3" class="dm-empty">Причины не найдены</td></tr>
-                        <tr v-for="r in filteredReasons" :key="r.id">
+                        <tr v-if="visibleReasons.length === 0"><td colspan="3" class="dm-empty">Причины не найдены</td></tr>
+                        <tr v-for="r in visibleReasons" :key="r.id">
                             <td class="dm-muted">{{ r.id }}</td>
                             <td>
                                 <div v-if="editingReasonId === r.id" class="dm-field-input">
@@ -823,34 +922,42 @@ onMounted(() => {
                     </tbody>
                 </table>
             </div>
+            <div v-if="filteredReasons.length > limits.reasons" class="dm-more">
+                <button class="dm-btn-more" @click="limits.reasons += PAGE_SIZE">
+                    Показать ещё {{ Math.min(PAGE_SIZE, filteredReasons.length - limits.reasons) }}
+                </button>
+            </div>
         </div>
 
         <div v-if="activeTab === 'okved'" class="dm-card">
             <h3><i class="fas fa-industry"></i> Справочник ОКВЭД</h3>
             <p class="dm-note">
-                Коды наполняются автоматически из Dadata при обогащении сделок по ИНН. Названия заполняются вручную —
-                Dadata по ИНН отдаёт только код. Без названия аналитика показывает код.
+                Коды наполняются автоматически из Dadata при обогащении сделок по ИНН. Названия можно подтянуть кнопкой
+                из справочника ОКВЭД-2 или заполнить вручную.
             </p>
             <div class="dm-add-form">
-            <div class="dm-field-input" style="max-width: 180px;">
-                <i class="fas fa-hashtag"></i>
-                <input v-model="newOkved.code" placeholder="Код, например: 62.01" @keyup.enter="addOkved" />
-            </div>
-            <div class="dm-field-input">
-                <i class="fas fa-file-lines"></i>
-                <input v-model="newOkved.name" placeholder="Название вида деятельности" @keyup.enter="addOkved" />
-            </div>
-            <button @click="addOkved" class="dm-btn-add"><i class="fas fa-floppy-disk"></i> Сохранить</button>
-            <button @click="loadOkvedNames" class="dm-btn-sync" :disabled="okvedLoading">
-                <i :class="okvedLoading ? 'fas fa-spinner fa-spin' : 'fas fa-cloud-arrow-down'"></i>
-                {{ okvedLoading ? 'Загрузка…' : 'Загрузить названия из справочника' }}
-            </button>
+                <div class="dm-field-input" style="max-width: 180px;">
+                    <i class="fas fa-hashtag"></i>
+                    <input v-model="newOkved.code" placeholder="Код, например: 62.01" @keyup.enter="addOkved" />
+                </div>
+                <div class="dm-field-input">
+                    <i class="fas fa-file-lines"></i>
+                    <input v-model="newOkved.name" placeholder="Название вида деятельности" @keyup.enter="addOkved" />
+                </div>
+                <button @click="addOkved" class="dm-btn-add"><i class="fas fa-floppy-disk"></i> Сохранить</button>
+                <button @click="loadOkvedNames" class="dm-btn-sync" :disabled="okvedLoading">
+                    <i :class="okvedLoading ? 'fas fa-spinner fa-spin' : 'fas fa-cloud-arrow-down'"></i>
+                    {{ okvedLoading ? 'Загрузка…' : 'Загрузить названия из справочника' }}
+                </button>
             </div>
             <div class="dm-toolbar">
                 <div class="dm-field-input dm-search">
                     <i class="fas fa-magnifying-glass"></i>
                     <input v-model="searchOkved" placeholder="Поиск по коду или названию…" />
                 </div>
+                <span class="dm-muted" style="font-size: 12px;">
+                    Показано {{ visibleOkved.length }} из {{ filteredOkved.length }}
+                </span>
                 <span v-if="okvedWithoutName > 0" class="dm-badge warn">
                     <i class="fas fa-triangle-exclamation"></i> {{ okvedWithoutName }} кодов без названия
                 </span>
@@ -860,10 +967,10 @@ onMounted(() => {
             </div>
             <div class="dm-scroll dm-scroll-420">
                 <table class="dm-table">
-                    <thead><tr><th style="width: 120px;">Код</th><th>Название</th><th style="width: 50px;"></th></tr></thead>
+                    <thead><tr><th style="width: 120px;">Код</th><th>Название</th><th style="width: 90px;"></th></tr></thead>
                     <tbody>
-                        <tr v-if="filteredOkved.length === 0"><td colspan="3" class="dm-empty">Коды не найдены</td></tr>
-                        <tr v-for="o in filteredOkved" :key="o.code">
+                        <tr v-if="visibleOkved.length === 0"><td colspan="3" class="dm-empty">Коды не найдены</td></tr>
+                        <tr v-for="o in visibleOkved" :key="o.code">
                             <td><span class="dm-badge purple">{{ o.code }}</span></td>
                             <td>
                                 <div v-if="editingOkvedCode === o.code" class="dm-field-input">
@@ -889,6 +996,11 @@ onMounted(() => {
                         </tr>
                     </tbody>
                 </table>
+            </div>
+            <div v-if="filteredOkved.length > limits.okved" class="dm-more">
+                <button class="dm-btn-more" @click="limits.okved += PAGE_SIZE">
+                    Показать ещё {{ Math.min(PAGE_SIZE, filteredOkved.length - limits.okved) }} (осталось {{ filteredOkved.length - limits.okved }})
+                </button>
             </div>
         </div>
 
@@ -1000,7 +1112,7 @@ onMounted(() => {
             <div class="dm-constructor-actions">
                 <button @click="saveRule" class="dm-btn-save-rule" :disabled="!!compatibilityError || !newRule.base_id">
                     <i class="fas fa-floppy-disk"></i>
-                    {{ editingRuleId ? `Обновить правило (станет v.${(rulesByBase[newRule.base_id]?.version || 0) + 1})` : 'Сохранить правило' }}
+                    {{ editingRuleId ? `Обновить правило (станет v.${(rulesByBase[Number(newRule.base_id)]?.version || 0) + 1})` : 'Сохранить правило' }}
                 </button>
                 <button v-if="editingRuleId" @click="resetRuleForm" class="dm-btn-cancel-rule">
                     <i class="fas fa-xmark"></i> Отменить редактирование
@@ -1136,6 +1248,25 @@ onMounted(() => {
 .dm-search { min-width: 220px; max-width: 420px; }
 .dm-inline-input { border: none; outline: none; background: transparent; font-size: 14px; color: var(--text, #182338); font-family: inherit; width: 100%; padding: 0; }
 
+.dm-picker-cell { min-width: 240px; }
+.dm-pick-btn { display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 210px; max-width: 300px; padding: 7px 11px; border: 1px solid var(--border, #e4e9f2); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #182338); font-size: 13px; cursor: pointer; font-family: inherit; text-align: left; }
+.dm-pick-btn:hover { border-color: var(--accent, #4c6fff); background: #f8faff; }
+.dm-pick-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-pick-icon { font-size: 11px; color: var(--text-muted, #68758c); flex-shrink: 0; }
+.dm-inline-picker { display: flex; flex-direction: column; gap: 6px; min-width: 260px; max-width: 340px; background: #f8f9fc; border: 1px solid var(--accent, #4c6fff); border-radius: 10px; padding: 8px; }
+.dm-picker-head { display: flex; gap: 6px; align-items: center; }
+.dm-picker-input { flex: 1; min-width: 0; padding: 6px 9px; border: 1px solid var(--border, #e4e9f2); border-radius: 6px; font-size: 13px; outline: none; background: #fff; }
+.dm-picker-list { max-height: 180px; overflow-y: auto; background: #fff; border: 1px solid var(--border, #e4e9f2); border-radius: 6px; }
+.dm-picker-item { padding: 7px 10px; font-size: 13px; cursor: pointer; border-bottom: 1px solid #f4f6fb; white-space: normal; }
+.dm-picker-item:last-child { border-bottom: none; }
+.dm-picker-item:hover { background: #eef2ff; }
+.dm-picker-item.selected { background: #e7f7ef; font-weight: 700; color: var(--success, #0fa968); }
+.dm-picker-empty { padding: 10px; font-size: 12px; color: var(--text-muted, #68758c); text-align: center; }
+
+.dm-more { display: flex; justify-content: center; margin-top: 14px; }
+.dm-btn-more { background: #f4f6fb; border: 1px solid var(--border, #e4e9f2); color: var(--accent, #4c6fff); padding: 9px 18px; border-radius: 10px; cursor: pointer; font-weight: 700; font-size: 13px; font-family: inherit; }
+.dm-btn-more:hover { background: var(--accent-soft, #eef2ff); border-color: var(--accent, #4c6fff); }
+
 .dm-btn-add { background: linear-gradient(135deg, var(--success, #0fa968), #0d9460); color: #fff; border: none; padding: 0 16px; height: 44px; border-radius: 10px; cursor: pointer; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; gap: 7px; font-family: inherit; white-space: nowrap; box-shadow: 0 4px 12px rgba(15,169,104,.3); }
 .dm-btn-add:hover { filter: brightness(1.06); }
 .dm-btn-sync { background: linear-gradient(135deg, var(--accent, #4c6fff), var(--accent-hover, #3a59e8)); color: #fff; border: none; padding: 0 14px; height: 44px; border-radius: 10px; cursor: pointer; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; gap: 7px; font-family: inherit; white-space: nowrap; }
@@ -1171,9 +1302,6 @@ onMounted(() => {
 .dm-badge.warn { background: #fff4e5; color: #c05621; border: 1px solid #fad7a0; }
 .dm-badge.purple { background: #f4ecf7; color: #7d3c98; border: 1px solid #d7bde2; }
 .dm-badge.gray { background: #f4f6fb; color: var(--text, #182338); border: 1px solid var(--border, #e4e9f2); }
-
-.dm-inline-select { padding: 7px 10px; border: 1px solid var(--border, #e4e9f2); border-radius: 8px; font-size: 13px; background: var(--surface, #fff); color: var(--text, #182338); outline: none; min-width: 200px; cursor: pointer; font-family: inherit; }
-.dm-inline-select:focus { border-color: var(--accent, #4c6fff); box-shadow: 0 0 0 3px rgba(76,111,255,.15); }
 
 .dm-constructor { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; background: #fdfdff; padding: 18px; border-radius: 12px; border: 1px solid var(--border, #e4e9f2); margin-bottom: 15px; }
 .dm-field { flex: 1; min-width: 180px; display: flex; flex-direction: column; gap: 7px; }

@@ -3,7 +3,7 @@
         <div class="header-row">
             <div>
                 <h2 style="margin: 0; color: #2c3e50;">🚀 Команды и воронка подключений</h2>
-                <p class="subtitle">Сделки по отделам, воронкам, стадиям потерь, компаниям, ОКВЭД и фактическим продуктам</p>
+                <p class="subtitle">Сделки по отделам, воронкам, источникам ТМ, базам, стадиям потерь, компаниям, ОКВЭД и товарным группам с тарифами</p>
             </div>
             <div class="header-actions">
                 <button @click="showSettings = !showSettings" class="btn-settings">⚙️ Портал</button>
@@ -20,23 +20,49 @@
             <small class="settings-hint">Задаётся отдельно от адреса Chatium API, хранится в браузере.</small>
         </div>
 
-        <div v-if="syncStatus" class="sync-bar" :class="{ warn: syncStatus.incomplete }">
-            <span>Последняя синхронизация сделок: <strong>{{ formatTs(dealsSyncTs) }}</strong></span>
-            <span v-if="syncStatus.products_pending > 0" class="sync-warn-text">
+        <div class="sync-bar" :class="{ warn: syncStatus?.incomplete }">
+            <span class="period-badge">📅 {{ activePeriodLabel }}</span>
+            <span v-if="filters.product_group" class="group-filter-badge">
+                📦 Группа: {{ filters.product_group }}
+                <button @click="filters.product_group = ''; loadData()" class="badge-x">✖</button>
+            </span>
+            <span v-if="syncStatus">Последняя синхронизация сделок: <strong>{{ formatTs(dealsSyncTs) }}</strong></span>
+            <span v-if="syncStatus && syncStatus.products_pending > 0" class="sync-warn-text">
                 Товары не загружены у {{ syncStatus.products_pending }} сделок — кросс-продажи по ним не определены
             </span>
-            <span v-else class="sync-ok-text">Данные полные</span>
+            <span v-else-if="syncStatus" class="sync-ok-text">Данные полные</span>
         </div>
 
         <div class="filters-card">
-            <div class="filter-group">
+            <div class="filter-group" style="max-width: 185px;">
                 <label>Период</label>
                 <select v-model="filters.period" @change="loadData" class="filter-input">
                     <option value="all">За всё время</option>
                     <option value="today">Сегодня</option>
+                    <option value="yesterday">Вчера</option>
+                    <option value="day">Конкретный день</option>
                     <option value="week">Последние 7 дней</option>
                     <option value="month">Последние 30 дней</option>
+                    <option value="exact_month">Выбрать месяц</option>
                     <option value="year">Последний год</option>
+                </select>
+            </div>
+            <div v-if="filters.period === 'day'" class="filter-group" style="max-width: 170px;">
+                <label>Дата</label>
+                <input type="date" v-model="filters.customDate" @change="loadData" class="filter-input picker-highlight" />
+            </div>
+            <div v-if="filters.period === 'exact_month'" class="filter-group" style="max-width: 170px;">
+                <label>Месяц</label>
+                <input type="month" v-model="filters.customMonth" @change="loadData" class="filter-input picker-highlight" />
+            </div>
+            <div class="filter-group">
+                <label>Источник</label>
+                <select v-model="filters.source_id" @change="loadData" class="filter-input">
+                    <option value="">Все источники</option>
+                    <option value="TM">★ Все источники ТМ (Холод / Ивент)</option>
+                    <option v-for="s in sourcesList" :key="s.id" :value="s.id">
+                        {{ s.is_tm ? '★ ' : '' }}{{ s.name }}
+                    </option>
                 </select>
             </div>
             <div class="filter-group">
@@ -53,6 +79,43 @@
                     <option v-for="d in departments" :key="d.id" :value="d.id">{{ d.name }}</option>
                 </select>
             </div>
+            <div class="filter-group autocomplete-wrapper" style="min-width: 210px;">
+                <label>База (сегмент) · {{ basesList.length }}</label>
+                <input
+                    v-model="baseSearchQuery"
+                    @focus="showBaseDropdown = true"
+                    @blur="hideBaseDropdown"
+                    @input="handleBaseInput"
+                    placeholder="Все базы (поиск…)"
+                    class="filter-input"
+                />
+                <div v-if="showBaseDropdown" class="dropdown-list">
+                    <div @mousedown.prevent="selectBaseFilter({ id: '', name: '' })"
+                         :class="['dropdown-item', { selected: !filters.base_id }]">
+                        <strong>Все базы</strong>
+                    </div>
+                    <div v-for="b in filteredBasesList" :key="b.id"
+                         @mousedown.prevent="selectBaseFilter(b)"
+                         :class="['dropdown-item', { selected: String(filters.base_id) === String(b.id) }]">
+                        {{ b.name }}
+                    </div>
+                    <div v-if="filteredBasesList.length === 0" class="dropdown-empty">Базы не найдены</div>
+                </div>
+            </div>
+            <div class="filter-group">
+                <label>Товарная группа (Продукт)</label>
+                <select v-model="filters.product_group" @change="loadData" class="filter-input">
+                    <option value="">Все товарные группы</option>
+                    <option v-for="g in groupsList" :key="g" :value="g">{{ g }}</option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <label>Тариф (по товарам)</label>
+                <select v-model="filters.product_id" @change="loadData" class="filter-input">
+                    <option value="">Все тарифы</option>
+                    <option v-for="p in productsList" :key="p.id" :value="p.id">{{ shortenProductName(p.name) }}</option>
+                </select>
+            </div>
             <div class="filter-group">
                 <label>ОКВЭД</label>
                 <select v-model="filters.okved" @change="loadData" class="filter-input">
@@ -60,13 +123,6 @@
                     <option v-for="o in okvedList" :key="o.code" :value="o.code">
                         {{ o.code }}{{ o.name ? ' — ' + o.name : '' }}
                     </option>
-                </select>
-            </div>
-            <div class="filter-group">
-                <label>Фактический продукт (по товарам)</label>
-                <select v-model="filters.product_id" @change="loadData" class="filter-input">
-                    <option value="">Все продукты</option>
-                    <option v-for="p in productsList" :key="p.id" :value="p.id">{{ p.name }}</option>
                 </select>
             </div>
             <div class="filter-group filter-checkboxes">
@@ -87,7 +143,12 @@
                 <div class="kpi-card">
                     <div class="kpi-title">📥 Всего сделок</div>
                     <div class="kpi-value">{{ summary.total_deals || 0 }}</div>
-                    <div class="kpi-sub">В работе: <strong>{{ summary.in_work || 0 }}</strong></div>
+                    <div class="kpi-sub">
+                        В работе: <strong>{{ summary.in_work || 0 }}</strong>
+                        <template v-if="summary.deals_without_lead > 0">
+                            · без лида: <strong style="color: #148f77;">{{ summary.deals_without_lead }}</strong>
+                        </template>
+                    </div>
                 </div>
                 <div class="kpi-card" style="border-left: 4px solid #27ae60;">
                     <div class="kpi-title">💳 Доведено до оплаты</div>
@@ -114,6 +175,148 @@
             <div v-if="summary.no_okved > 0" class="warn-banner">
                 Без ОКВЭД: <strong>{{ summary.no_okved }}</strong> сделок.
                 Коды подтягиваются из Dadata по ИНН при синхронизации; сделки без ИНН обогатить невозможно.
+            </div>
+
+            <div class="card" style="border-left: 4px solid #16a085;">
+                <div class="card-head">
+                    <div>
+                        <h3 style="margin: 0;">📦 Продажи по товарным группам (Продукт → Тарифы)</h3>
+                        <span class="hint" style="margin-left: 0;">клик по группе раскрывает тарифы · кнопка «Фильтр» применяет группу ко всей странице</span>
+                    </div>
+                    <div class="prod-controls">
+                        <input v-model="productSearch" placeholder="Поиск группы или тарифа…" class="filter-input prod-search" />
+                        <div class="view-toggle">
+                            <button @click="productViewMode = 'grouped'" :class="['view-btn', { active: productViewMode === 'grouped' }]">
+                                Продукт → Тарифы ({{ filteredGroups.length }})
+                            </button>
+                            <button @click="productViewMode = 'flat'" :class="['view-btn', { active: productViewMode === 'flat' }]">
+                                Все тарифы ({{ filteredFlatProducts.length }})
+                            </button>
+                        </div>
+                        <button v-if="productViewMode === 'grouped' && filteredGroups.length > 0"
+                                @click="toggleAllGroups" class="btn-expand-all">
+                            {{ allGroupsExpanded ? 'Свернуть все' : 'Развернуть все' }}
+                        </button>
+                    </div>
+                </div>
+
+                <div v-if="productViewMode === 'grouped'" class="table-responsive scroll-440">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Товарная группа (Продукт) / Тариф</th>
+                                <th style="text-align: center;">Тарифов</th>
+                                <th style="text-align: right;">Сделок</th>
+                                <th style="text-align: right;">Кол-во</th>
+                                <th style="text-align: right;">Сумма строк</th>
+                                <th style="text-align: right;">Оплачено (S)</th>
+                                <th style="text-align: right;">Кросс ₽</th>
+                                <th style="text-align: center;">Кросс строк</th>
+                                <th style="width: 90px; text-align: center;">Срез</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-if="filteredGroups.length === 0">
+                                <td colspan="9" class="empty">Данные по продуктам и тарифам не найдены</td>
+                            </tr>
+                            <template v-for="g in filteredGroups" :key="g.product_group">
+                                <tr class="group-row" :class="{ expanded: isGroupExpanded(g.product_group) }" @click="toggleGroup(g.product_group)">
+                                    <td class="wrap-cell">
+                                        <span class="chevron">{{ isGroupExpanded(g.product_group) ? '▼' : '▶' }}</span>
+                                        <strong>{{ g.product_group }}</strong>
+                                        <span v-if="g.quality_leads > 0" class="lead-mini-badge" :title="`Качественных лидов по продукту: ${g.quality_leads}`">
+                                            {{ g.quality_leads }} кач. лид.
+                                        </span>
+                                    </td>
+                                    <td style="text-align: center;">
+                                        <span class="tariff-count-badge">{{ g.tariffs_count }}</span>
+                                    </td>
+                                    <td style="text-align: right;">
+                                        <span class="drill-link" @click.stop="openDrilldown({ product_group: g.product_group }, 'all_deals', `Сделки группы: ${g.product_group}`)">
+                                            <strong>{{ g.deals_count }}</strong>
+                                        </span>
+                                    </td>
+                                    <td style="text-align: right;">{{ g.quantity }}</td>
+                                    <td style="text-align: right; font-weight: bold;">{{ money(g.rows_amount) }} ₽</td>
+                                    <td style="text-align: right; color: #27ae60; font-weight: bold;">
+                                        <span class="drill-link" @click.stop="openDrilldown({ product_group: g.product_group }, 'paid_deals', `Оплаты группы: ${g.product_group}`)">
+                                            {{ money(g.won_amount) }} ₽
+                                        </span>
+                                    </td>
+                                    <td style="text-align: right; color: #d35400; font-weight: bold;">{{ money(g.cross_amount) }} ₽</td>
+                                    <td style="text-align: center; color: #d35400;">{{ g.cross_rows }}</td>
+                                    <td style="text-align: center;">
+                                        <button @click.stop="toggleGroupFilter(g.product_group)"
+                                                :class="['btn-filter-group', { active: filters.product_group === g.product_group }]">
+                                            {{ filters.product_group === g.product_group ? 'Сбросить' : 'Фильтр' }}
+                                        </button>
+                                    </td>
+                                </tr>
+                                <tr v-for="(t, tidx) in (isGroupExpanded(g.product_group) ? g.tariffs : [])"
+                                    :key="`${g.product_group}-${tidx}`" class="tariff-row">
+                                    <td class="tariff-name-cell wrap-cell" :title="t.product_name">
+                                        <span class="tariff-tree-line">↳</span>
+                                        <span>{{ shortenProductName(t.product_name) }}</span>
+                                    </td>
+                                    <td style="text-align: center;" class="muted">—</td>
+                                    <td style="text-align: right;">
+                                        <span class="drill-link" @click="openDrilldown({ product_name: t.product_name }, 'all_deals', `Сделки тарифа: ${shortenProductName(t.product_name)}`)">
+                                            {{ t.deals_count }}
+                                        </span>
+                                    </td>
+                                    <td style="text-align: right;" class="muted">{{ t.quantity }}</td>
+                                    <td style="text-align: right;">{{ money(t.rows_amount) }} ₽</td>
+                                    <td style="text-align: right; color: #27ae60;">
+                                        <span class="drill-link" @click="openDrilldown({ product_name: t.product_name }, 'paid_deals', `Оплаты тарифа: ${shortenProductName(t.product_name)}`)">
+                                            {{ money(t.won_amount) }} ₽
+                                        </span>
+                                    </td>
+                                    <td style="text-align: right; color: #d35400;">{{ money(t.cross_amount) }} ₽</td>
+                                    <td style="text-align: center; color: #d35400;">{{ t.cross_rows }}</td>
+                                    <td></td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+
+                <div v-else class="table-responsive scroll-440">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Тариф / товар</th>
+                                <th>Группа</th>
+                                <th style="text-align: right;">Сделок</th>
+                                <th style="text-align: right;">Кол-во</th>
+                                <th style="text-align: right;">Сумма строк</th>
+                                <th style="text-align: right;">Из них оплачено (S)</th>
+                                <th style="text-align: right;">Кросс ₽</th>
+                                <th style="text-align: center;">Кросс строк</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-if="filteredFlatProducts.length === 0"><td colspan="8" class="empty">Товарные позиции не загружены</td></tr>
+                            <tr v-for="(p, idx) in filteredFlatProducts" :key="idx">
+                                <td class="wrap-cell" :title="p.product_name">
+                                    <span class="drill-link"
+                                          @click="openDrilldown({ product_name: p.product_name }, 'paid_deals', `Сделки тарифа: ${shortenProductName(p.product_name)}`)">
+                                        <strong>{{ shortenProductName(p.product_name) }}</strong>
+                                    </span>
+                                </td>
+                                <td><span class="group-pill">{{ p.product_group }}</span></td>
+                                <td style="text-align: right;">{{ p.deals_count }}</td>
+                                <td style="text-align: right;">{{ p.quantity }}</td>
+                                <td style="text-align: right; font-weight: bold;">{{ money(p.rows_amount) }} ₽</td>
+                                <td style="text-align: right; color: #27ae60;">{{ money(p.won_amount) }} ₽</td>
+                                <td style="text-align: right; color: #d35400; font-weight: bold;">{{ money(p.cross_amount) }} ₽</td>
+                                <td style="text-align: center; color: #d35400;">{{ p.cross_rows }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <p class="note">
+                    Группировка строится по корневой группе каталога (<code>group</code>) и парам «Продукт: Тариф» сделки; длинные юридические формулировки сокращены, полное название доступно при наведении.
+                </p>
             </div>
 
             <div class="split-row">
@@ -243,7 +446,7 @@
                                 <th>Компания</th>
                                 <th>ИНН</th>
                                 <th>ОКВЭД</th>
-                                <th>Товары</th>
+                                <th>Товары / тарифы</th>
                                 <th>Сделок</th>
                                 <th>Оплачено</th>
                                 <th style="text-align: center;">Кросс</th>
@@ -259,7 +462,7 @@
                                     <span v-if="c.okved" class="okved-badge">{{ c.okved }}</span>
                                     <span v-else class="muted">—</span>
                                 </td>
-                                <td class="goods-cell" :title="c.products_list">{{ c.products_list || '—' }}</td>
+                                <td class="goods-cell" :title="c.products_list">{{ formatShortList(c.products_list) }}</td>
                                 <td>{{ c.deals_count }}</td>
                                 <td style="color: #27ae60; font-weight: bold;">{{ c.won_deals }}</td>
                                 <td style="text-align: center; color: #d35400; font-weight: bold;">{{ c.cross_deals || 0 }}</td>
@@ -321,49 +524,6 @@
                 </div>
                 <p class="note">Названия ОКВЭД заполняются в справочнике; коды приходят из Dadata автоматически.</p>
             </div>
-
-            <div class="card" style="border-left: 4px solid #16a085;">
-                <h3>📦 Продажи по фактическим продуктам (товарные строки)</h3>
-                <div class="table-responsive">
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th>Продукт</th>
-                                <th>Группа</th>
-                                <th>Сделок</th>
-                                <th style="text-align: right;">Кол-во</th>
-                                <th style="text-align: right;">Сумма строк</th>
-                                <th style="text-align: right;">Из них оплачено (S)</th>
-                                <th style="text-align: right;">Кросс ₽</th>
-                                <th style="text-align: center;">Кросс строк</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr v-if="productStats.length === 0"><td colspan="8" class="empty">Товарные позиции не загружены</td></tr>
-                            <tr v-for="(p, idx) in productStats" :key="idx">
-                                <td>
-                                    <span v-if="dictionaryProductId(p.product_name)" class="drill-link"
-                                          @click="openDrilldown({ product_id: dictionaryProductId(p.product_name) }, 'paid_deals', `Сделки с продуктом: ${p.product_name}`)">
-                                        <strong>{{ p.product_name }}</strong>
-                                    </span>
-                                    <strong v-else :title="'Продукта нет в справочнике — детализация недоступна'">{{ p.product_name }}</strong>
-                                </td>
-                                <td class="muted">{{ p.product_group }}</td>
-                                <td>{{ p.deals_count }}</td>
-                                <td style="text-align: right;">{{ p.quantity }}</td>
-                                <td style="text-align: right; font-weight: bold;">{{ money(p.rows_amount) }} ₽</td>
-                                <td style="text-align: right; color: #27ae60;">{{ money(p.won_amount) }} ₽</td>
-                                <td style="text-align: right; color: #d35400; font-weight: bold;">{{ money(p.cross_amount) }} ₽</td>
-                                <td style="text-align: center; color: #d35400;">{{ p.cross_rows }}</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-                <p class="note">
-                    Суммы берутся из товарных позиций сделки, а не из поля «Продукт» в CRM — поэтому продажа КЭДО
-                    при основном продукте базы КЦР видна как кросс, даже если поле не обновили.
-                </p>
-            </div>
         </div>
 
         <div v-if="showDrilldown" class="modal-overlay" @click.self="showDrilldown = false">
@@ -387,7 +547,8 @@
                                         <th>Дата</th>
                                         <th>Менеджер</th>
                                         <th>База</th>
-                                        <th>Товары</th>
+                                        <th>Источник</th>
+                                        <th>Товары / тарифы</th>
                                         <th>ОКВЭД</th>
                                         <th>Компания / ИНН</th>
                                         <th>Стадия</th>
@@ -395,7 +556,7 @@
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    <tr v-if="drilldownRows.length === 0"><td colspan="9" class="empty">Карточки не найдены</td></tr>
+                                    <tr v-if="drilldownRows.length === 0"><td colspan="10" class="empty">Карточки не найдены</td></tr>
                                     <tr v-for="item in drilldownRows" :key="item.type + '-' + item.b24_id">
                                         <td>
                                             <a v-if="b24Link(item.type, item.b24_id)" :href="b24Link(item.type, item.b24_id)"
@@ -407,10 +568,16 @@
                                         <td>{{ formatDate(item.created_at) }}</td>
                                         <td>{{ item.manager_name }}</td>
                                         <td>{{ item.base_name || '—' }}</td>
+                                        <td>
+                                            <span>{{ item.source_name || '—' }}</span>
+                                            <span v-if="item.type === 'deal' && item.tm_reason && item.tm_reason !== 'other'" class="tm-reason-badge">
+                                                {{ tmReasonLabel(item.tm_reason) }}
+                                            </span>
+                                        </td>
                                         <td class="goods-cell">
                                             <span v-if="item.type === 'deal'" class="drill-link" :title="item.products_list"
-                                                  @click="openProducts(item.b24_id)">{{ item.products_list || '—' }}</span>
-                                            <span v-else :title="item.products_list">{{ item.products_list || '—' }}</span>
+                                                  @click="openProducts(item.b24_id)">{{ formatShortList(item.products_list) }}</span>
+                                            <span v-else :title="item.products_list">{{ formatShortList(item.products_list) }}</span>
                                             <span v-if="item.is_cross_sale" class="cross-badge">кросс</span>
                                         </td>
                                         <td>
@@ -448,8 +615,9 @@
                             <div><span class="muted">ИНН:</span> {{ productDeal?.inn || '—' }}</div>
                             <div><span class="muted">ОКВЭД:</span> {{ productDeal?.okved || 'не указан' }}</div>
                             <div><span class="muted">База:</span> {{ productDeal?.base_name || 'Без базы' }}</div>
-                            <div><span class="muted">Осн. продукт базы:</span> {{ productDeal?.main_product_name || 'не назначен' }}</div>
-                            <div><span class="muted">Поле «Продукт» в CRM:</span> {{ productDeal?.product_field || '—' }}</div>
+                            <div><span class="muted">Источник:</span> {{ productDeal?.source_name || '—' }}</div>
+                            <div><span class="muted">Осн. продукт базы:</span> {{ shortenProductName(productDeal?.main_product_name || 'не назначен') }}</div>
+                            <div><span class="muted">Поле «Продукт» в CRM:</span> {{ shortenProductName(productDeal?.product_field || '—') }}</div>
                             <div><span class="muted">Сумма сделки:</span> <strong style="color:#27ae60;">{{ money(productDeal?.amount) }} ₽</strong></div>
                         </div>
                         <div v-if="!productDeal?.main_product_name" class="warn-banner">
@@ -459,7 +627,7 @@
                             <table class="data-table">
                                 <thead>
                                     <tr>
-                                        <th>Товар</th><th>Группа</th>
+                                        <th>Товар / тариф</th><th>Группа</th>
                                         <th style="text-align: right;">Кол-во</th>
                                         <th style="text-align: right;">Цена</th>
                                         <th style="text-align: right;">Сумма</th>
@@ -469,7 +637,12 @@
                                 <tbody>
                                     <tr v-if="productRows.length === 0"><td colspan="6" class="empty">Позиции не загружены</td></tr>
                                     <tr v-for="(r, idx) in productRows" :key="r.bitrix_row_id || idx">
-                                        <td><strong>{{ r.product_name }}</strong></td>
+                                        <td class="wrap-cell">
+                                            <strong>{{ shortenProductName(r.product_name) }}</strong>
+                                            <div v-if="shortenProductName(r.product_name) !== r.product_name" class="full-legal-name">
+                                                {{ r.product_name }}
+                                            </div>
+                                        </td>
                                         <td class="muted">{{ r.product_group || '—' }}</td>
                                         <td style="text-align: right;">{{ r.quantity }}</td>
                                         <td style="text-align: right;">{{ money(r.price) }}</td>
@@ -498,32 +671,72 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue';
+import { API } from '../api';
+import { shortenProductName, shortenProductsList } from '../productFormat';
 
-const API = 'http://localhost:3000/api';
+const toLocalYmd = (d: Date) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+};
+const shiftLocalDays = (ymd: string, delta: number) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return toLocalYmd(new Date(y, m - 1, d + delta));
+};
+const todayYmd = () => toLocalYmd(new Date());
+const yesterdayYmd = () => shiftLocalDays(todayYmd(), -1);
+const currentYm = () => todayYmd().slice(0, 7);
+
+async function safeJson(url: string): Promise<any | null> {
+    try {
+        const res = await fetch(url);
+        if (!res.ok) return null;
+        return await res.json();
+    } catch {
+        return null;
+    }
+}
 
 const loading = ref(true);
 const categories = ref<any[]>([]);
 const departments = ref<any[]>([]);
+const basesList = ref<any[]>([]);
 const productsList = ref<any[]>([]);
 const okvedList = ref<any[]>([]);
+const sourcesList = ref<any[]>([]);
+const groupsList = ref<string[]>([]);
 const summary = ref<any>({});
 const byDepartment = ref<any[]>([]);
 const lossStages = ref<any[]>([]);
 const managersRating = ref<any[]>([]);
 const companiesRating = ref<any[]>([]);
 const okvedStats = ref<any[]>([]);
+const salesByGroup = ref<any[]>([]);
 const productStats = ref<any[]>([]);
 const syncStatus = ref<any>(null);
 const okvedSort = ref('amount');
 const portalUrl = ref(localStorage.getItem('b24_portal_url') || '');
 const showSettings = ref(false);
 
+const productViewMode = ref<'grouped' | 'flat'>('grouped');
+const productSearch = ref('');
+const expandedGroups = ref<string[]>([]);
+
+const baseSearchQuery = ref('');
+const showBaseDropdown = ref(false);
+
 const filters = reactive({
     period: 'month',
-    category_id: '',
-    department_id: '',
+    customDate: yesterdayYmd(),
+    customMonth: currentYm(),
+    source_id: '',
+    category_id: '' as string | number,
+    department_id: '' as string | number,
+    base_id: '' as string | number,
     okved: '',
-    product_id: '',
+    product_group: '',
+    product_id: '' as string | number,
     onlyTm: true,
     cross_only: false
 });
@@ -541,11 +754,125 @@ const productRows = ref<any[]>([]);
 const money = (v: any) => (Number(v) || 0).toLocaleString('ru-RU');
 const calcConv = (won: number, total: number) => (!total ? 0 : Math.round((won / total) * 100));
 const conversionRate = computed(() => calcConv(summary.value.won_deals, summary.value.total_deals));
-const normName = (s: string) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/gi, ' ').trim();
+const tmReasonLabel = (r: string) =>
+    ({ lead: 'лид', tm_mark: 'метка ТМ', tm_source: 'источник ТМ', tm_segment: 'сегмент ТМ', inn: 'ИНН' } as any)[r] || r;
+const formatShortList = (raw: any) => {
+    const arr = shortenProductsList(raw);
+    return arr.length ? arr.join(', ') : '—';
+};
+
+const isGroupExpanded = (name: string) => expandedGroups.value.includes(name);
+const toggleGroup = (name: string) => {
+    const i = expandedGroups.value.indexOf(name);
+    if (i >= 0) expandedGroups.value.splice(i, 1);
+    else expandedGroups.value.push(name);
+};
+const toggleGroupFilter = (name: string) => {
+    filters.product_group = filters.product_group === name ? '' : name;
+    loadData();
+};
+
+const filteredGroups = computed(() => {
+    const q = productSearch.value.trim().toLowerCase();
+    if (!q) return salesByGroup.value;
+    return salesByGroup.value
+        .map(g => {
+            const grpHit = String(g.product_group || '').toLowerCase().includes(q);
+            if (grpHit) return g;
+            const matchedTariffs = (g.tariffs || []).filter((t: any) =>
+                String(t.product_name || '').toLowerCase().includes(q)
+                || shortenProductName(t.product_name).toLowerCase().includes(q)
+            );
+            if (!matchedTariffs.length) return null;
+            return { ...g, tariffs: matchedTariffs, tariffs_count: matchedTariffs.length };
+        })
+        .filter(Boolean);
+});
+
+const filteredFlatProducts = computed(() => {
+    const q = productSearch.value.trim().toLowerCase();
+    if (!q) return productStats.value;
+    return productStats.value.filter(p =>
+        String(p.product_name || '').toLowerCase().includes(q)
+        || shortenProductName(p.product_name).toLowerCase().includes(q)
+        || String(p.product_group || '').toLowerCase().includes(q)
+    );
+});
+
+const allGroupsExpanded = computed(() =>
+    filteredGroups.value.length > 0 && filteredGroups.value.every(g => isGroupExpanded(g.product_group))
+);
+const toggleAllGroups = () => {
+    if (allGroupsExpanded.value) expandedGroups.value = [];
+    else expandedGroups.value = filteredGroups.value.map(g => g.product_group);
+};
+
+const filteredBasesList = computed(() => {
+    const q = baseSearchQuery.value.trim().toLowerCase();
+    const list = q
+        ? basesList.value.filter(b => String(b.name || '').toLowerCase().includes(q))
+        : basesList.value;
+    return list.slice(0, 80);
+});
+
+const selectBaseFilter = (base: any) => {
+    filters.base_id = base.id;
+    baseSearchQuery.value = base.id ? base.name : '';
+    showBaseDropdown.value = false;
+    loadData();
+};
+
+const handleBaseInput = () => {
+    showBaseDropdown.value = true;
+    if (!baseSearchQuery.value.trim() && filters.base_id) {
+        filters.base_id = '';
+        loadData();
+    }
+};
+
+const hideBaseDropdown = () => {
+    setTimeout(() => { showBaseDropdown.value = false; }, 160);
+};
 
 const dealsSyncTs = computed(() => {
     const item = syncStatus.value?.items?.find((i: any) => i.entity === 'deals');
     return item?.last_success_ts || null;
+});
+
+const formatYmdRu = (ymd: string) => {
+    if (!ymd) return '';
+    const [y, m, d] = ymd.split('-');
+    return `${d}.${m}.${y}`;
+};
+
+const monthBounds = (ym: string) => {
+    const [y, m] = ym.split('-').map(Number);
+    if (!y || !m) return { start: '', end: '' };
+    const lastDay = new Date(y, m, 0).getDate();
+    return { start: `${ym}-01`, end: `${ym}-${String(lastDay).padStart(2, '0')}` };
+};
+
+const getDatesForPeriod = (period: string) => {
+    if (period === 'all') return { start: '', end: '' };
+    const today = todayYmd();
+    if (period === 'today') return { start: today, end: today };
+    if (period === 'yesterday') { const y = shiftLocalDays(today, -1); return { start: y, end: y }; }
+    if (period === 'day') { const d = filters.customDate || today; return { start: d, end: d }; }
+    if (period === 'week') return { start: shiftLocalDays(today, -6), end: today };
+    if (period === 'month') return { start: shiftLocalDays(today, -29), end: today };
+    if (period === 'exact_month') return monthBounds(filters.customMonth || currentYm());
+    if (period === 'year') {
+        const now = new Date();
+        return { start: toLocalYmd(new Date(now.getFullYear() - 1, now.getMonth(), now.getDate())), end: today };
+    }
+    return { start: '', end: '' };
+};
+
+const activePeriodLabel = computed(() => {
+    const { start, end } = getDatesForPeriod(filters.period);
+    if (!start && !end) return 'За всё время';
+    if (start === end) return `За ${formatYmdRu(start)}`;
+    return `${formatYmdRu(start)} — ${formatYmdRu(end)}`;
 });
 
 const sortedOkved = computed(() => {
@@ -560,11 +887,6 @@ const sortedOkved = computed(() => {
         default: return arr.sort((a, b) => (b.won_amount || 0) - (a.won_amount || 0));
     }
 });
-
-const dictionaryProductId = (name: string): number | null => {
-    const p = productsList.value.find(x => normName(x.name) === normName(name));
-    return p ? p.id : null;
-};
 
 const rowsTotal = computed(() => productRows.value.reduce((s, r) => s + (r.sum || 0), 0));
 const amountDiff = computed(() =>
@@ -595,25 +917,17 @@ const formatTs = (ts: string | null) => {
     return isNaN(d.getTime()) ? ts : new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(d);
 };
 
-const getDatesForPeriod = (period: string) => {
-    if (period === 'all') return { start: '', end: '' };
-    const today = new Date();
-    const end = today.toISOString().split('T')[0];
-    const d = new Date();
-    if (period === 'week') d.setDate(d.getDate() - 7);
-    else if (period === 'month') d.setMonth(d.getMonth() - 1);
-    else if (period === 'year') d.setFullYear(d.getFullYear() - 1);
-    return { start: d.toISOString().split('T')[0], end };
-};
-
 const buildParams = () => {
     const { start, end } = getDatesForPeriod(filters.period);
     const params = new URLSearchParams();
     if (start) params.append('startDate', start);
     if (end) params.append('endDate', end);
+    if (filters.source_id) params.append('source_id', filters.source_id);
     if (filters.category_id !== '') params.append('category_id', String(filters.category_id));
     if (filters.department_id) params.append('department_id', String(filters.department_id));
+    if (filters.base_id) params.append('base_id', String(filters.base_id));
     if (filters.okved) params.append('okved', filters.okved);
+    if (filters.product_group) params.append('product_group', filters.product_group);
     if (filters.product_id) params.append('product_id', String(filters.product_id));
     if (filters.cross_only) params.append('cross_only', 'true');
     params.append('onlyTm', String(filters.onlyTm));
@@ -621,16 +935,18 @@ const buildParams = () => {
 };
 
 const loadDictionaries = async () => {
-    try {
-        const [d, p, o] = await Promise.all([
-            fetch(`${API}/departments`), fetch(`${API}/products`), fetch(`${API}/okved`)
-        ]);
-        if (d.ok) departments.value = await d.json();
-        if (p.ok) productsList.value = await p.json();
-        if (o.ok) okvedList.value = await o.json();
-    } catch (e) {
-        console.error('Ошибка загрузки справочников', e);
-    }
+    const [d, b, p, o, s] = await Promise.all([
+        safeJson(`${API}/departments`),
+        safeJson(`${API}/bases`),
+        safeJson(`${API}/products`),
+        safeJson(`${API}/okved`),
+        safeJson(`${API}/sources`)
+    ]);
+    if (Array.isArray(d)) departments.value = d;
+    if (Array.isArray(b)) basesList.value = b;
+    if (Array.isArray(p)) productsList.value = p;
+    if (Array.isArray(o)) okvedList.value = o;
+    if (Array.isArray(s)) sourcesList.value = s;
 };
 
 const loadData = async () => {
@@ -641,29 +957,30 @@ const loadData = async () => {
     okvedParams.delete('category_id');
     okvedParams.delete('cross_only');
     try {
-        const [resFunnel, resOkved, resProducts, resSync] = await Promise.all([
-            fetch(`${API}/analytics/teams-funnel?${params.toString()}`),
-            fetch(`${API}/analytics/okved?${okvedParams.toString()}`),
-            fetch(`${API}/analytics/products?${params.toString()}`),
-            fetch(`${API}/sync-status`)
+        const [dataFunnel, dataOkved, dataProducts, dataSync] = await Promise.all([
+            safeJson(`${API}/analytics/teams-funnel?${params.toString()}`),
+            safeJson(`${API}/analytics/okved?${okvedParams.toString()}`),
+            safeJson(`${API}/analytics/products?${params.toString()}`),
+            safeJson(`${API}/sync-status`)
         ]);
-        if (resFunnel.ok) {
-            const data = await resFunnel.json();
-            categories.value = data.categories || [];
-            summary.value = data.summary || {};
-            byDepartment.value = data.byDepartment || [];
-            lossStages.value = data.lossStages || [];
-            managersRating.value = data.managersRating || [];
-            companiesRating.value = data.companiesRating || [];
+        if (dataFunnel) {
+            categories.value = dataFunnel.categories || [];
+            if (Array.isArray(dataFunnel.sources) && dataFunnel.sources.length) sourcesList.value = dataFunnel.sources;
+            summary.value = dataFunnel.summary || {};
+            byDepartment.value = dataFunnel.byDepartment || [];
+            lossStages.value = dataFunnel.lossStages || [];
+            managersRating.value = dataFunnel.managersRating || [];
+            companiesRating.value = dataFunnel.companiesRating || [];
         }
-        if (resOkved.ok) okvedStats.value = await resOkved.json();
-        if (resProducts.ok) {
-            const data = await resProducts.json();
-            productStats.value = data.salesByProduct || [];
+        if (Array.isArray(dataOkved)) okvedStats.value = dataOkved;
+        if (dataProducts) {
+            salesByGroup.value = dataProducts.salesByGroup || [];
+            productStats.value = dataProducts.salesByProduct || [];
+            if (Array.isArray(dataProducts.groupsList) && dataProducts.groupsList.length) {
+                groupsList.value = dataProducts.groupsList;
+            }
         }
-        if (resSync.ok) syncStatus.value = await resSync.json();
-    } catch (e) {
-        console.error('Ошибка загрузки воронки команд:', e);
+        if (dataSync) syncStatus.value = dataSync;
     } finally {
         loading.value = false;
     }
@@ -679,8 +996,12 @@ const openDrilldown = async (extra: Record<string, any>, metric: string, title: 
     if (start) params.append('startDate', start);
     if (end) params.append('endDate', end);
     params.append('metric', metric);
+    if (filters.source_id && !extra.source_id) params.append('source_id', filters.source_id);
+    if (filters.base_id && !extra.base_id) params.append('base_id', String(filters.base_id));
     if (filters.okved && !extra.okved) params.append('okved', filters.okved);
-    if (filters.product_id && !extra.product_id) params.append('product_id', String(filters.product_id));
+    if (filters.product_group && !extra.product_group && !extra.product_name) params.append('product_group', filters.product_group);
+    if (filters.product_id && !extra.product_id && !extra.product_name && !extra.product_group) params.append('product_id', String(filters.product_id));
+    if (filters.onlyTm) params.append('onlyTm', 'true');
     for (const [k, v] of Object.entries(extra)) {
         if (v !== null && v !== undefined && v !== '') params.append(k, String(v));
     }
@@ -731,11 +1052,12 @@ const download = (csv: string, filename: string) => {
 };
 
 const exportDrilldown = () => {
-    let csv = 'ID;Тип;Ссылка;Дата;Менеджер;База;Товары;Кросс;ОКВЭД;Компания;ИНН;Стадия;Сумма\n';
+    let csv = 'ID;Тип;Ссылка;Дата;Менеджер;База;Источник;Привязка ТМ;Товары (кратко);Товары (полное);Кросс;ОКВЭД;Компания;ИНН;Стадия;Сумма\n';
     drilldownRows.value.forEach(i => {
         csv += [
             i.b24_id, i.type === 'deal' ? 'Сделка' : 'Лид', b24Link(i.type, i.b24_id),
-            formatDate(i.created_at), i.manager_name, i.base_name, i.products_list,
+            formatDate(i.created_at), i.manager_name, i.base_name, i.source_name || '',
+            i.tm_reason ? tmReasonLabel(i.tm_reason) : '', formatShortList(i.products_list), i.products_list,
             i.is_cross_sale ? 'да' : 'нет', i.okved, i.company_title, i.inn, i.stage, i.amount || 0
         ].map(csvCell).join(';') + '\n';
     });
@@ -744,17 +1066,30 @@ const exportDrilldown = () => {
 
 const exportReport = () => {
     const { start, end } = getDatesForPeriod(filters.period);
-    let csv = `Отчёт: Команды и воронка подключений\nПериод;${start || 'всё время'};${end || ''}\n\n`;
+    const srcLabel = filters.source_id === 'TM'
+        ? 'Все источники ТМ'
+        : (sourcesList.value.find(s => s.id === filters.source_id)?.name || 'Все источники');
+    let csv = `Отчёт: Команды и воронка подключений\nПериод;${start || 'всё время'};${end || ''}\nИсточник;${srcLabel}\nТоварная группа;${filters.product_group || 'Все'}\nТолько ТМ;${filters.onlyTm ? 'да' : 'нет'}\n\n`;
 
-    csv += 'СВОДКА\nВсего сделок;В работе;Оплачено;Потеряно;Выручка;Кросс сделок;Кросс сумма;Без ОКВЭД;Ср. цикл оплаты;Ср. цикл отказа\n';
+    csv += 'СВОДКА\nВсего сделок;В работе;Без лида;Оплачено;Потеряно;Выручка;Кросс сделок;Кросс сумма;Без ОКВЭД;Ср. цикл оплаты;Ср. цикл отказа\n';
     csv += [
-        summary.value.total_deals || 0, summary.value.in_work || 0, summary.value.won_deals || 0,
-        summary.value.lost_deals || 0, summary.value.won_amount || 0, summary.value.cross_deals || 0,
-        summary.value.cross_amount || 0, summary.value.no_okved || 0,
+        summary.value.total_deals || 0, summary.value.in_work || 0, summary.value.deals_without_lead || 0,
+        summary.value.won_deals || 0, summary.value.lost_deals || 0, summary.value.won_amount || 0,
+        summary.value.cross_deals || 0, summary.value.cross_amount || 0, summary.value.no_okved || 0,
         summary.value.avg_days_to_pay ?? '', summary.value.avg_days_to_loss ?? ''
     ].map(csvCell).join(';') + '\n\n';
 
-    csv += 'ОТДЕЛЫ\nОтдел;Всего;В работе;Оплачено;Потеряно;Конверсия %;Кросс шт;Кросс сумма;Выручка\n';
+    csv += 'ТОВАРНЫЕ ГРУППЫ И ТАРИФЫ\nТоварная группа;Тариф;Сделок;Кол-во;Сумма строк;Оплачено S;Кросс сумма;Кросс строк\n';
+    salesByGroup.value.forEach(g => {
+        csv += [g.product_group, 'ИТОГО ПО ГРУППЕ', g.deals_count, g.quantity, g.rows_amount,
+            g.won_amount, g.cross_amount, g.cross_rows].map(csvCell).join(';') + '\n';
+        (g.tariffs || []).forEach((t: any) => {
+            csv += [g.product_group, shortenProductName(t.product_name), t.deals_count, t.quantity, t.rows_amount,
+                t.won_amount, t.cross_amount, t.cross_rows].map(csvCell).join(';') + '\n';
+        });
+    });
+
+    csv += '\nОТДЕЛЫ\nОтдел;Всего;В работе;Оплачено;Потеряно;Конверсия %;Кросс шт;Кросс сумма;Выручка\n';
     byDepartment.value.forEach(d => {
         csv += [d.department_name, d.total_deals, d.in_work, d.won_deals, d.lost_deals,
             calcConv(d.won_deals, d.total_deals), d.cross_deals || 0, d.cross_amount || 0, d.won_amount || 0
@@ -775,7 +1110,7 @@ const exportReport = () => {
 
     csv += '\nКОМПАНИИ\nКомпания;ИНН;ОКВЭД;Товары;Сделок;Оплачено;Кросс;Выручка\n';
     companiesRating.value.forEach(c => {
-        csv += [c.company_name, c.inn, c.okved, c.products_list, c.deals_count, c.won_deals,
+        csv += [c.company_name, c.inn, c.okved, formatShortList(c.products_list), c.deals_count, c.won_deals,
             c.cross_deals || 0, c.won_amount || 0].map(csvCell).join(';') + '\n';
     });
 
@@ -786,13 +1121,7 @@ const exportReport = () => {
             o.avg_days_to_pay ?? '', o.won_amount || 0].map(csvCell).join(';') + '\n';
     });
 
-    csv += '\nПРОДУКТЫ ПО ТОВАРАМ\nПродукт;Группа;Сделок;Кол-во;Сумма строк;Оплачено S;Кросс сумма;Кросс строк\n';
-    productStats.value.forEach(p => {
-        csv += [p.product_name, p.product_group, p.deals_count, p.quantity, p.rows_amount,
-            p.won_amount, p.cross_amount, p.cross_rows].map(csvCell).join(';') + '\n';
-    });
-
-    download(csv, `Команды_и_воронки_${filters.period}.csv`);
+    download(csv, `Команды_и_воронки_${start || 'all'}.csv`);
 };
 
 onMounted(() => {
@@ -804,7 +1133,7 @@ onMounted(() => {
 <style scoped>
 .teams-funnel { width: 100%; font-family: Arial, sans-serif; }
 .header-row { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #f5f6fa; padding-bottom: 15px; margin-bottom: 15px; flex-wrap: wrap; gap: 15px; }
-.subtitle { color: #7f8c8d; font-size: 13px; margin: 5px 0 0; max-width: 720px; }
+.subtitle { color: #7f8c8d; font-size: 13px; margin: 5px 0 0; max-width: 760px; }
 .header-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .btn-settings { background: #f4f6f7; border: 1px solid #ddd; padding: 9px 14px; border-radius: 6px; cursor: pointer; color: #34495e; font-size: 13px; font-weight: bold; }
 .btn-export { padding: 9px 16px; background: #27ae60; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 13px; }
@@ -818,15 +1147,26 @@ onMounted(() => {
 .settings-row .filter-input { flex: 1; min-width: 260px; }
 .settings-hint { display: block; margin-top: 8px; color: #95a5a6; font-size: 12px; }
 .btn-save { background: #3498db; color: white; border: none; padding: 9px 18px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 13px; }
-.sync-bar { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; background: #f8f9fa; border: 1px solid #eee; border-radius: 8px; padding: 10px 15px; font-size: 12px; color: #34495e; margin-bottom: 15px; }
+.sync-bar { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; background: #f8f9fa; border: 1px solid #eee; border-radius: 8px; padding: 10px 15px; font-size: 12px; color: #34495e; margin-bottom: 15px; }
 .sync-bar.warn { background: #fffcf5; border-color: #f39c12; }
+.period-badge { background: #eef2ff; color: #3a59e8; border: 1px solid #c7d4ff; padding: 3px 10px; border-radius: 6px; font-weight: bold; }
+.group-filter-badge { display: inline-flex; align-items: center; gap: 6px; background: #e8f8f5; color: #117a65; border: 1px solid #a3e4d7; padding: 3px 10px; border-radius: 6px; font-weight: bold; }
+.badge-x { background: none; border: none; color: #117a65; cursor: pointer; font-weight: bold; padding: 0; font-size: 11px; }
 .sync-warn-text { color: #d35400; font-weight: bold; }
 .sync-ok-text { color: #27ae60; font-weight: bold; }
-.filters-card { background: white; padding: 18px 20px; border-radius: 10px; border: 1px solid #eee; margin-bottom: 20px; display: flex; gap: 15px; flex-wrap: wrap; align-items: flex-end; }
-.filter-group { flex: 1; min-width: 165px; display: flex; flex-direction: column; gap: 6px; }
+.filters-card { background: white; padding: 18px 20px; border-radius: 10px; border: 1px solid #eee; margin-bottom: 20px; display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; }
+.filter-group { flex: 1; min-width: 155px; display: flex; flex-direction: column; gap: 6px; }
 .filter-group label { font-size: 11px; font-weight: bold; color: #7f8c8d; text-transform: uppercase; letter-spacing: 0.4px; }
 .filter-input { padding: 9px 12px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; background: white; color: #2c3e50; outline: none; width: 100%; box-sizing: border-box; }
-.filter-checkboxes { gap: 8px; min-width: 180px; }
+.picker-highlight { border-color: #4c6fff !important; background: #f5f8ff !important; box-shadow: 0 0 0 2px rgba(76,111,255,.15); font-weight: bold; }
+.autocomplete-wrapper { position: relative; }
+.dropdown-list { position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: white; border: 1px solid #ddd; border-radius: 8px; max-height: 260px; overflow-y: auto; z-index: 60; box-shadow: 0 10px 24px rgba(0,0,0,0.12); }
+.dropdown-item { padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #f5f6fa; font-size: 13px; color: #2c3e50; }
+.dropdown-item:last-child { border-bottom: none; }
+.dropdown-item:hover { background: #eef2ff; }
+.dropdown-item.selected { background: #e7f7ef; color: #0d7a4d; font-weight: bold; }
+.dropdown-empty { padding: 12px; text-align: center; font-size: 12px; color: #95a5a6; }
+.filter-checkboxes { gap: 8px; min-width: 165px; }
 .tm-checkbox, .cross-checkbox { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: bold; padding: 6px 10px; border-radius: 6px; cursor: pointer; text-transform: none !important; letter-spacing: 0 !important; }
 .tm-checkbox { color: #1e8449; background: #eafaf1; border: 1px solid #a9dfbf; }
 .cross-checkbox { color: #d35400; background: #fef5e7; border: 1px solid #fad7a0; }
@@ -840,20 +1180,45 @@ onMounted(() => {
 .split-row { display: flex; gap: 20px; flex-wrap: wrap; }
 .card { background: white; padding: 20px; border-radius: 10px; border: 1px solid #eee; min-width: 300px; }
 .card h3 { margin-top: 0; color: #34495e; margin-bottom: 15px; font-size: 16px; }
-.card-head { display: flex; justify-content: space-between; align-items: center; gap: 15px; flex-wrap: wrap; margin-bottom: 15px; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 15px; }
 .hint { font-size: 12px; font-weight: normal; color: #95a5a6; margin-left: 8px; }
+.prod-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.prod-search { width: 210px !important; padding: 6px 10px !important; font-size: 12px !important; }
+.view-toggle { display: flex; gap: 6px; }
+.view-btn { background: #ecf0f1; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; color: #34495e; font-size: 12px; font-weight: bold; }
+.view-btn.active { background: #16a085; color: white; }
+.btn-expand-all { background: #f4f6f7; border: 1px solid #ddd; padding: 6px 11px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; color: #34495e; }
+.btn-expand-all:hover { background: #e8ecee; }
 .table-responsive { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.scroll-440 { max-height: 440px; overflow-y: auto; }
 .data-table { width: 100%; border-collapse: collapse; min-width: 600px; }
-.data-table th, .data-table td { padding: 11px 12px; border-bottom: 1px solid #f0f0f0; text-align: left; font-size: 13px; white-space: nowrap; }
-.data-table th { background: #f5f6fa; color: #7f8c8d; font-weight: bold; }
+.data-table th, .data-table td { padding: 10px 12px; border-bottom: 1px solid #f0f0f0; text-align: left; font-size: 13px; white-space: nowrap; }
+.data-table th { background: #f5f6fa; color: #7f8c8d; font-weight: bold; position: sticky; top: 0; z-index: 2; }
+.wrap-cell { white-space: normal !important; word-break: break-word; max-width: 420px; line-height: 1.35; }
+.group-row { cursor: pointer; background: #fafcff; transition: background 0.15s; }
+.group-row:hover { background: #eef6f4; }
+.group-row.expanded { background: #e8f6f3; }
+.chevron { display: inline-block; width: 16px; color: #16a085; font-size: 11px; margin-right: 4px; }
+.tariff-count-badge { background: #e8f8f5; color: #117a65; border: 1px solid #a3e4d7; padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: bold; }
+.lead-mini-badge { background: #eef2ff; color: #3a59e8; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: bold; margin-left: 8px; }
+.tariff-row { background: #ffffff; }
+.tariff-row:hover { background: #f8f9fc; }
+.tariff-name-cell { padding-left: 28px !important; color: #34495e; font-size: 12.5px; }
+.tariff-tree-line { color: #bdc3c7; margin-right: 6px; font-weight: bold; }
+.group-pill { background: #e8f8f5; color: #117a65; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: bold; }
+.btn-filter-group { background: #f4f6f7; border: 1px solid #ddd; color: #34495e; padding: 3px 9px; border-radius: 5px; font-size: 11px; font-weight: bold; cursor: pointer; }
+.btn-filter-group:hover { border-color: #16a085; color: #16a085; }
+.btn-filter-group.active { background: #16a085; border-color: #16a085; color: white; }
+.full-legal-name { font-size: 11px; color: #95a5a6; margin-top: 4px; line-height: 1.35; }
 .muted { color: #95a5a6; }
 .empty { text-align: center; color: #7f8c8d; padding: 25px !important; }
 .dept-badge { background: #f4f6f7; color: #34495e; padding: 3px 8px; border-radius: 4px; font-size: 12px; }
+.tm-reason-badge { background: #eafaf1; color: #1e8449; border: 1px solid #a9dfbf; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: bold; margin-left: 6px; }
 .okved-badge { background: #f4ecf7; color: #7d3c98; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: bold; }
 .cross-badge { background: #fef5e7; color: #d35400; border: 1px solid #fad7a0; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: bold; margin-left: 6px; }
 .main-badge { background: #eafaf1; color: #1e8449; border: 1px solid #a9dfbf; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: bold; }
 .cross-text { color: #d35400; font-weight: bold; }
-.goods-cell { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.goods-cell { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 .company-cell { max-width: 220px; }
 .company-name { font-weight: bold; overflow: hidden; text-overflow: ellipsis; }
 .drill-link { cursor: pointer; text-decoration: underline dashed #bdc3c7; }
@@ -862,6 +1227,7 @@ onMounted(() => {
 .id-link { text-decoration: none; border: 1px solid #bbdefb; }
 .id-link:hover { background: #2980b9; color: white; }
 .note { margin: 12px 0 0; font-size: 12px; color: #95a5a6; line-height: 1.5; }
+.note code { background: #f5f6fa; padding: 1px 5px; border-radius: 3px; }
 .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: flex; justify-content: center; align-items: center; z-index: 1000; padding: 20px; }
 .modal-top { z-index: 1100; }
 .modal-content { background: white; border-radius: 12px; width: 100%; max-width: 1150px; max-height: 90vh; display: flex; flex-direction: column; }
@@ -872,5 +1238,5 @@ onMounted(() => {
 .modal-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-size: 13px; }
 .deal-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 20px; background: #f8f9fa; padding: 15px; border-radius: 8px; margin-bottom: 15px; font-size: 13px; }
 .totals { display: flex; justify-content: space-between; gap: 15px; flex-wrap: wrap; margin-top: 15px; padding-top: 12px; border-top: 1px solid #eee; font-size: 13px; }
-@media (max-width: 768px) { .filter-group { min-width: 100%; } }
+@media (max-width: 768px) { .filter-group { min-width: 100%; } .prod-search { width: 100% !important; } }
 </style>

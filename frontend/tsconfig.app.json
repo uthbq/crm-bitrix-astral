@@ -11,5 +11,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "../sync-log.ts", "../mappings.ts", "../schema-stage1.ts", "../dictionaries.ts", "../config.ts", "../api.ts", "../api-client.ts", "../dadata-probe.ts"]
 }

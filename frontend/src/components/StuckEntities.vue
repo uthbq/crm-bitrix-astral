@@ -4,7 +4,7 @@
             <div>
                 <h2 style="margin: 0; color: #2c3e50;">⏳ Зависшие сделки и лиды</h2>
                 <p class="subtitle">
-                    Карточки в работе без движения дольше заданного срока. Товары и ОКВЭД — из локальной базы дашборда.
+                    Карточки в работе без движения дольше заданного срока. Наведение на товар показывает полное название, клик — подробные позиции.
                 </p>
             </div>
             <div class="header-actions">
@@ -32,12 +32,40 @@
         </div>
 
         <div class="filters-card">
-            <div class="filter-group" style="max-width: 150px;">
-                <label>Без движения от (дней)</label>
+            <div class="filter-group" style="max-width: 115px;">
+                <label>От (дней)</label>
                 <input type="number" v-model.number="filters.days" min="1" max="365" @change="loadStuck" class="filter-input" />
             </div>
+            <div class="filter-group" style="max-width: 145px;">
+                <label>Давность</label>
+                <select v-model="filters.maxDays" @change="loadStuck" class="filter-input">
+                    <option value="30">до 30 дней</option>
+                    <option value="90">до 90 дней</option>
+                    <option value="180">до 180 дней</option>
+                    <option value="365">до 1 года</option>
+                    <option value="">За всё время</option>
+                </select>
+            </div>
+            <div class="filter-group" style="max-width: 165px;">
+                <label>Сортировка</label>
+                <select v-model="filters.sort" @change="loadStuck" class="filter-input">
+                    <option v-if="filters.entity === 'deals'" value="amount_desc">Сначала с суммой</option>
+                    <option value="days_asc">Сначала свежие</option>
+                    <option value="days_desc">Сначала старые</option>
+                </select>
+            </div>
             <div class="filter-group">
-                <label>Отдел (команда)</label>
+                <label>Источник</label>
+                <select v-model="filters.source_id" @change="loadStuck" class="filter-input">
+                    <option value="">Все источники</option>
+                    <option value="TM">★ Все источники ТМ</option>
+                    <option v-for="s in sources" :key="s.id" :value="s.id">
+                        {{ s.is_tm ? '★ ' : '' }}{{ s.name }}
+                    </option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <label>Отдел</label>
                 <select v-model="filters.department_id" @change="loadStuck" class="filter-input">
                     <option value="">Все отделы</option>
                     <option v-for="d in departments" :key="d.id" :value="d.id">{{ d.name }}</option>
@@ -58,10 +86,10 @@
                 </select>
             </div>
             <div class="filter-group">
-                <label>Основной продукт базы</label>
+                <label>Продукт</label>
                 <select v-model="filters.product_id" @change="loadStuck" class="filter-input">
                     <option value="">Все продукты</option>
-                    <option v-for="p in products" :key="p.id" :value="p.id">{{ p.name }}</option>
+                    <option v-for="p in products" :key="p.id" :value="p.id">{{ shortenProductName(p.name) }}</option>
                 </select>
             </div>
             <div class="filter-group">
@@ -73,8 +101,8 @@
                     </option>
                 </select>
             </div>
-            <div class="filter-group" style="max-width: 130px;">
-                <label>Показать строк</label>
+            <div class="filter-group" style="max-width: 95px;">
+                <label>Строк</label>
                 <select v-model.number="filters.limit" @change="loadStuck" class="filter-input">
                     <option :value="200">200</option>
                     <option :value="500">500</option>
@@ -82,16 +110,22 @@
                 </select>
             </div>
             <div class="filter-group filter-actions">
-                <label v-if="filters.entity === 'deals'" class="cross-checkbox">
-                    <input type="checkbox" v-model="filters.cross_only" @change="loadStuck" />
-                    <span>Только кросс</span>
-                </label>
+                <div v-if="filters.entity === 'deals'" class="checks-row">
+                    <label class="tm-checkbox">
+                        <input type="checkbox" v-model="filters.onlyTm" @change="loadStuck" />
+                        <span>Только ТМ</span>
+                    </label>
+                    <label class="cross-checkbox">
+                        <input type="checkbox" v-model="filters.cross_only" @change="loadStuck" />
+                        <span>Кросс</span>
+                    </label>
+                </div>
                 <div class="export-buttons">
                     <button @click="exportCSV(true)" class="btn-export" :disabled="loading || filteredItems.length === 0">
                         📥 CSV ({{ filteredItems.length }})
                     </button>
                     <button @click="exportCSV(false)" class="btn-export-ids" :disabled="loading || filteredItems.length === 0">
-                        Только ID
+                        ID
                     </button>
                 </div>
             </div>
@@ -99,15 +133,15 @@
 
         <div v-if="error" class="error-banner">{{ error }}</div>
 
-        <div v-if="filters.entity === 'deals' && notLoadedCount > 0" class="warn-banner">
+        <div v-if="filters.entity === 'deals' && notLoadedIds.length > 0" class="warn-banner">
             <div>
-                <strong>Товары ещё не загружены у {{ notLoadedCount }} сделок.</strong>
+                <strong>Детальные товарные строки не подгружены у {{ notLoadedIds.length }} из {{ items.length }} сделок на экране.</strong>
                 <span class="warn-sub">
-                    Кросс-продажи по ним не определены: данные не подменяются нулём. Догрузка идёт порциями при синхронизации.
+                    Кнопка ниже догрузит ровно эти {{ notLoadedIds.length }} сделок с экрана (а клик по любой сделке догружает её сразу).
                 </span>
             </div>
             <button @click="triggerProductsSync" class="btn-warn" :disabled="syncLoading">
-                {{ syncLoading ? 'Догрузка запущена…' : 'Догрузить товары сейчас' }}
+                {{ syncLoading ? syncBtnText : `Догрузить эти ${notLoadedIds.length} сделок` }}
             </button>
         </div>
         <div v-if="syncMessage" class="sync-message">{{ syncMessage }}</div>
@@ -126,67 +160,83 @@
                 <table class="data-table">
                     <thead>
                         <tr>
-                            <th>ID</th>
-                            <th>База</th>
-                            <th>Осн. продукт</th>
-                            <th>Товары сделки</th>
-                            <th>ОКВЭД</th>
-                            <th>Компания / ИНН</th>
-                            <th>Ответственный</th>
-                            <th>Отдел</th>
-                            <th>Стадия / Статус</th>
-                            <th>Последний контакт</th>
-                            <th style="text-align: center;">Простой</th>
-                            <th v-if="filters.entity === 'deals'" style="text-align: right;">Сумма</th>
-                            <th v-else style="text-align: center;">Сделок</th>
+                            <th style="width: 108px;">ID / Простой</th>
+                            <th style="width: 17%;">База / Продукт</th>
+                            <th style="width: 24%;">Товары / тарифы</th>
+                            <th style="width: 20%;">Компания / ИНН</th>
+                            <th style="width: 14%;">Ответственный</th>
+                            <th style="width: 15%;">Стадия</th>
+                            <th style="width: 96px; text-align: right;">{{ filters.entity === 'deals' ? 'Сумма' : 'Сделок' }}</th>
                         </tr>
                     </thead>
                     <tbody>
                         <tr v-if="filteredItems.length === 0">
-                            <td colspan="12" class="empty">
+                            <td colspan="7" class="empty">
                                 Зависших карточек по выбранным фильтрам нет 🎉
                             </td>
                         </tr>
                         <tr v-for="item in filteredItems" :key="item.entity_type + '-' + item.id">
-                            <td>
-                                <a v-if="b24Link(item)" :href="b24Link(item)" target="_blank" rel="noopener"
-                                   class="id-badge id-link" title="Открыть в Битрикс24">#{{ item.id }}</a>
-                                <span v-else class="id-badge">#{{ item.id }}</span>
+                            <td class="cell-id">
+                                <div class="id-line">
+                                    <a v-if="b24Link(item)" :href="b24Link(item)" target="_blank" rel="noopener"
+                                       class="id-badge id-link" title="Открыть в Битрикс24">#{{ item.id }}</a>
+                                    <span v-else class="id-badge">#{{ item.id }}</span>
+                                </div>
+                                <div class="stuck-meta">
+                                    <span :class="['days-badge', getDaysSeverity(item.days_stuck)]">{{ item.days_stuck }} дн.</span>
+                                    <span class="sub-line">{{ formatDate(item.last_contact_at) }}</span>
+                                </div>
                             </td>
-                            <td><strong>{{ item.base_name }}</strong></td>
-                            <td>{{ item.product_name }}</td>
-                            <td class="goods-cell">
-                                <span v-if="item.entity_type === 'deal'" class="goods-link"
-                                      :title="item.products_list" @click="openProducts(item)">
-                                    {{ item.products_list || '—' }}
-                                </span>
-                                <span v-else :title="item.products_list">{{ item.products_list || '—' }}</span>
-                                <span v-if="item.is_cross_sale" class="cross-badge">кросс</span>
+
+                            <td class="cell-wrap">
+                                <div class="primary-text clamp-2" :title="item.base_name">{{ item.base_name }}</div>
+                                <div class="sub-line clamp-2" :title="item.product_name">
+                                    {{ shortenProductName(item.product_name) }}
+                                </div>
                             </td>
-                            <td>
-                                <span v-if="item.okved" class="okved-badge">{{ item.okved }}</span>
-                                <span v-else class="muted">не указан</span>
+
+                            <td class="cell-wrap">
+                                <div v-if="item.entity_type === 'deal' && item.products_list !== 'Нет товаров'"
+                                     class="goods-list"
+                                     :title="item.products_list"
+                                     @click="openProducts(item)">
+                                    <div v-for="(p, idx) in compactProducts(item.products_list).visible" :key="idx"
+                                         :class="['goods-item', { 'goods-muted': p === 'Не загружены' }]">
+                                        {{ p }}
+                                    </div>
+                                    <span v-if="compactProducts(item.products_list).extra > 0" class="more-badge">
+                                        +{{ compactProducts(item.products_list).extra }} ещё
+                                    </span>
+                                </div>
+                                <span v-else class="muted" :title="item.products_list">{{ item.products_list || '—' }}</span>
+                                <div v-if="item.products_from_tariffs || item.is_cross_sale" class="badges-row">
+                                    <span v-if="item.products_from_tariffs" class="tariff-badge" title="Показано из поля «Продукт: Тариф» карточки">тариф</span>
+                                    <span v-if="item.is_cross_sale" class="cross-badge">кросс</span>
+                                </div>
                             </td>
-                            <td class="company-cell">
-                                <div class="company-name" :title="item.company_title">{{ item.company_title || '—' }}</div>
-                                <div class="inn">{{ item.inn || 'ИНН не указан' }}</div>
+
+                            <td class="cell-wrap">
+                                <div class="primary-text clamp-2" :title="item.company_title">{{ item.company_title || '—' }}</div>
+                                <div class="company-meta">
+                                    <span class="inn">{{ item.inn || 'без ИНН' }}</span>
+                                    <span v-if="item.okved" class="okved-badge" :title="item.okved_name">{{ item.okved }}</span>
+                                </div>
                             </td>
-                            <td>{{ item.manager_name }}</td>
-                            <td><span class="dept-badge">{{ item.department_name }}</span></td>
-                            <td>
-                                <div>{{ item.stage }}</div>
-                                <div v-if="item.category_name" class="category">{{ item.category_name }}</div>
+
+                            <td class="cell-wrap">
+                                <div class="primary-text">{{ item.manager_name }}</div>
+                                <span class="dept-badge">{{ item.department_name }}</span>
                             </td>
-                            <td>{{ formatDate(item.last_contact_at) }}</td>
-                            <td style="text-align: center;">
-                                <span :class="['days-badge', getDaysSeverity(item.days_stuck)]">
-                                    {{ item.days_stuck }} дн.
-                                </span>
+
+                            <td class="cell-wrap">
+                                <div class="clamp-2" :title="item.stage">{{ item.stage }}</div>
+                                <div v-if="item.category_name" class="sub-line clamp-2" :title="item.category_name">{{ item.category_name }}</div>
                             </td>
-                            <td v-if="filters.entity === 'deals'" style="text-align: right; font-weight: bold; color: #27ae60;">
+
+                            <td v-if="filters.entity === 'deals'" style="text-align: right; font-weight: bold; color: #27ae60; white-space: nowrap;">
                                 {{ item.amount ? item.amount.toLocaleString('ru-RU') + ' ₽' : '—' }}
                             </td>
-                            <td v-else style="text-align: center; font-weight: bold; color: #2980b9;">
+                            <td v-else style="text-align: right; font-weight: bold; color: #2980b9; white-space: nowrap;">
                                 {{ item.deals_count || 0 }}
                             </td>
                         </tr>
@@ -195,8 +245,8 @@
             </div>
 
             <p class="note">
-                Дата последнего контакта берётся из <code>lastActivityAt</code> карточки (источник согласуется с Виталием).
-                Поле «причина зависания» в CRM не фиксируется — показатель недоступен и не подменяется пустым значением.
+                Дата последнего контакта берётся из <code>lastActivityAt</code> карточки.
+                По умолчанию скрыты сделки старше 180 дней и сделки вне ТМ — при необходимости переключите «Давность» на «За всё время» или снимите галочку «Только ТМ».
             </p>
         </div>
 
@@ -216,9 +266,9 @@
                             <div><span class="info-label">ИНН:</span> {{ productDeal?.inn || '—' }}</div>
                             <div><span class="info-label">ОКВЭД:</span> {{ productDeal?.okved || 'не указан' }}</div>
                             <div><span class="info-label">База:</span> {{ productDeal?.base_name || 'Без базы' }}</div>
-                            <div><span class="info-label">Осн. продукт базы:</span> {{ productDeal?.main_product_name || 'не назначен' }}</div>
+                            <div><span class="info-label">Осн. продукт базы:</span> {{ shortenProductName(productDeal?.main_product_name || 'не назначен') }}</div>
                             <div><span class="info-label">Стадия:</span> {{ productDeal?.stage_name || '—' }}</div>
-                            <div><span class="info-label">Поле «Продукт» в CRM:</span> {{ productDeal?.product_field || '—' }}</div>
+                            <div><span class="info-label">Поле «Продукт» в CRM:</span> {{ shortenProductName(productDeal?.product_field || '—') }}</div>
                             <div><span class="info-label">Сумма сделки:</span>
                                 <strong style="color: #27ae60;">{{ (productDeal?.amount || 0).toLocaleString('ru-RU') }} ₽</strong>
                             </div>
@@ -234,10 +284,10 @@
                         </div>
 
                         <div class="table-responsive">
-                            <table class="data-table">
+                            <table class="data-table modal-table">
                                 <thead>
                                     <tr>
-                                        <th>Товар</th>
+                                        <th>Товар / тариф</th>
                                         <th>Группа</th>
                                         <th style="text-align: right;">Кол-во</th>
                                         <th style="text-align: right;">Цена</th>
@@ -247,14 +297,19 @@
                                 </thead>
                                 <tbody>
                                     <tr v-if="productRows.length === 0">
-                                        <td colspan="6" class="empty">Товарные позиции не загружены или отсутствуют</td>
+                                        <td colspan="6" class="empty">В Битрикс24 у этой сделки нет товарных позиций (или они ещё готовятся в Chatium)</td>
                                     </tr>
                                     <tr v-for="(r, idx) in productRows" :key="r.bitrix_row_id || idx">
-                                        <td><strong>{{ r.product_name }}</strong></td>
+                                        <td class="cell-wrap">
+                                            <strong>{{ shortenProductName(r.product_name) }}</strong>
+                                            <div v-if="shortenProductName(r.product_name) !== r.product_name" class="full-legal-name">
+                                                {{ r.product_name }}
+                                            </div>
+                                        </td>
                                         <td class="muted">{{ r.product_group || '—' }}</td>
-                                        <td style="text-align: right;">{{ r.quantity }}</td>
-                                        <td style="text-align: right;">{{ (r.price || 0).toLocaleString('ru-RU') }}</td>
-                                        <td style="text-align: right; font-weight: bold;">{{ (r.sum || 0).toLocaleString('ru-RU') }} {{ r.currency || 'RUB' }}</td>
+                                        <td style="text-align: right; white-space: nowrap;">{{ r.quantity }}</td>
+                                        <td style="text-align: right; white-space: nowrap;">{{ (r.price || 0).toLocaleString('ru-RU') }}</td>
+                                        <td style="text-align: right; font-weight: bold; white-space: nowrap;">{{ (r.sum || 0).toLocaleString('ru-RU') }} {{ r.currency || 'RUB' }}</td>
                                         <td style="text-align: center;">
                                             <span v-if="r.is_cross_sale" class="cross-badge">кросс</span>
                                             <span v-else class="main-badge">основной</span>
@@ -279,9 +334,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue';
-
-const API = 'http://localhost:3000/api';
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue';
+import { API } from '../api';
+import { shortenProductName, shortenProductsList } from '../productFormat';
 
 const items = ref<any[]>([]);
 const departments = ref<any[]>([]);
@@ -289,22 +344,29 @@ const managers = ref<any[]>([]);
 const bases = ref<any[]>([]);
 const products = ref<any[]>([]);
 const okvedList = ref<any[]>([]);
+const sources = ref<any[]>([]);
 const loading = ref(false);
 const error = ref('');
 const search = ref('');
 const portalUrl = ref(localStorage.getItem('b24_portal_url') || '');
 const showSettings = ref(false);
 const syncLoading = ref(false);
+const syncBtnText = ref('Догрузка…');
 const syncMessage = ref('');
+let pollTimer: any = null;
 
 const filters = reactive({
     entity: 'deals' as 'deals' | 'leads',
     days: 7,
+    maxDays: '180',
+    sort: 'amount_desc',
+    source_id: '',
     department_id: '',
     manager_id: '',
     base_id: '',
     product_id: '',
     okved: '',
+    onlyTm: true,
     cross_only: false,
     limit: 200
 });
@@ -314,17 +376,30 @@ const productsLoading = ref(false);
 const productDeal = ref<any>(null);
 const productRows = ref<any[]>([]);
 
+const compactProducts = (raw: any) => {
+    const list = shortenProductsList(raw);
+    return {
+        visible: list.slice(0, 2),
+        extra: Math.max(0, list.length - 2)
+    };
+};
+
 const filteredItems = computed(() => {
     const q = search.value.trim().toLowerCase();
     if (!q) return items.value;
     return items.value.filter(i =>
-        [i.id, i.company_title, i.inn, i.manager_name, i.base_name, i.products_list, i.product_name, i.okved, i.stage]
-            .some(v => String(v ?? '').toLowerCase().includes(q))
+        [
+            i.id, i.company_title, i.inn, i.manager_name, i.base_name,
+            i.products_list, shortenProductsList(i.products_list).join(' '),
+            i.product_name, i.okved, i.stage
+        ].some(v => String(v ?? '').toLowerCase().includes(q))
     );
 });
 
 const crossCount = computed(() => filteredItems.value.filter(i => i.is_cross_sale).length);
-const notLoadedCount = computed(() => items.value.filter(i => i.products_list === 'Не загружены').length);
+const notLoadedIds = computed(() =>
+    items.value.filter(i => i.entity_type === 'deal' && i.products_loaded === 0).map(i => i.id)
+);
 
 const rowsTotal = computed(() => productRows.value.reduce((s, r) => s + (r.sum || 0), 0));
 const amountDiff = computed(() =>
@@ -339,7 +414,10 @@ const fieldMismatch = computed(() => {
 
 const setEntity = (entity: 'deals' | 'leads') => {
     filters.entity = entity;
-    if (entity === 'leads') filters.cross_only = false;
+    if (entity === 'leads') {
+        filters.cross_only = false;
+        if (filters.sort === 'amount_desc') filters.sort = 'days_asc';
+    }
     loadStuck();
 };
 
@@ -358,18 +436,20 @@ const b24Link = (item: any): string => {
 
 const loadDictionaries = async () => {
     try {
-        const [resDepts, resUsers, resBases, resProducts, resOkved] = await Promise.all([
+        const [resDepts, resUsers, resBases, resProducts, resOkved, resSources] = await Promise.all([
             fetch(`${API}/departments`),
             fetch(`${API}/users`),
             fetch(`${API}/bases`),
             fetch(`${API}/products`),
-            fetch(`${API}/okved`)
+            fetch(`${API}/okved`),
+            fetch(`${API}/sources`)
         ]);
         if (resDepts.ok) departments.value = await resDepts.json();
         if (resUsers.ok) managers.value = await resUsers.json();
         if (resBases.ok) bases.value = await resBases.json();
         if (resProducts.ok) products.value = await resProducts.json();
         if (resOkved.ok) okvedList.value = await resOkved.json();
+        if (resSources.ok) sources.value = await resSources.json();
     } catch (e) {
         console.error('Ошибка загрузки справочников', e);
     }
@@ -381,12 +461,16 @@ const loadStuck = async () => {
     const params = new URLSearchParams();
     params.append('entity', filters.entity);
     params.append('days', String(filters.days || 7));
+    if (filters.maxDays) params.append('maxDays', String(filters.maxDays));
+    params.append('sort', filters.sort);
     params.append('limit', String(filters.limit));
+    if (filters.source_id) params.append('source_id', filters.source_id);
     if (filters.department_id) params.append('department_id', String(filters.department_id));
     if (filters.manager_id) params.append('manager_id', String(filters.manager_id));
     if (filters.base_id) params.append('base_id', String(filters.base_id));
     if (filters.product_id) params.append('product_id', String(filters.product_id));
     if (filters.okved) params.append('okved', filters.okved);
+    if (filters.entity === 'deals' && filters.onlyTm) params.append('onlyTm', 'true');
     if (filters.cross_only) params.append('cross_only', 'true');
     try {
         const res = await fetch(`${API}/analytics/stuck?${params.toString()}`);
@@ -397,7 +481,7 @@ const loadStuck = async () => {
             error.value = data.error || 'Ошибка загрузки зависших карточек';
             items.value = [];
         }
-    } catch (e) {
+    } catch {
         error.value = 'Нет связи с сервером';
         items.value = [];
     } finally {
@@ -405,18 +489,50 @@ const loadStuck = async () => {
     }
 };
 
+const stopPolling = () => {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+};
+
+const pollProductsStatus = () => {
+    stopPolling();
+    pollTimer = setInterval(async () => {
+        try {
+            const res = await fetch(`${API}/sync-products/status`);
+            if (!res.ok) return;
+            const st = await res.json();
+            if (st.running) {
+                syncBtnText.value = `Загружено ${st.done} / ${st.total}…`;
+                syncMessage.value = `Догрузка сделок с экрана: ${st.done}/${st.total} (готово: ${st.complete}, ждут Chatium: ${st.waitingChatium})`;
+            } else {
+                stopPolling();
+                syncLoading.value = false;
+                syncMessage.value = `Готово: проверено ${st.total} сделок (загружено: ${st.complete}, ждут Chatium: ${st.waitingChatium}).`;
+                await loadStuck();
+            }
+        } catch { /* ignore */ }
+    }, 2000);
+};
+
 const triggerProductsSync = async () => {
+    const ids = notLoadedIds.value;
+    if (!ids.length) return;
     syncLoading.value = true;
-    syncMessage.value = '';
+    syncBtnText.value = `0 / ${ids.length}…`;
+    syncMessage.value = `Запущена точечная догрузка ${ids.length} сделок с экрана…`;
     try {
-        const res = await fetch(`${API}/sync-products?limit=1000`);
+        const res = await fetch(`${API}/sync-products`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids })
+        });
         const data = await res.json();
-        syncMessage.value = (data.message || 'Догрузка запущена') + ' Список обновится через 20 секунд.';
-        setTimeout(async () => {
-            await loadStuck();
+        if (!res.ok) {
+            syncMessage.value = data.error || 'Не удалось запустить догрузку';
             syncLoading.value = false;
-        }, 20000);
-    } catch (e) {
+            return;
+        }
+        pollProductsStatus();
+    } catch {
         syncMessage.value = 'Не удалось запустить догрузку товаров';
         syncLoading.value = false;
     }
@@ -427,12 +543,16 @@ const openProducts = async (item: any) => {
     productsLoading.value = true;
     productDeal.value = null;
     productRows.value = [];
+    const wasUnloaded = item.products_loaded === 0;
     try {
         const res = await fetch(`${API}/deals/${item.id}/products`);
         if (res.ok) {
             const data = await res.json();
             productDeal.value = data.deal;
             productRows.value = data.rows || [];
+            if (wasUnloaded && data.deal?.products_list !== null) {
+                loadStuck();
+            }
         }
     } catch (e) {
         console.error('Ошибка загрузки товаров сделки', e);
@@ -445,7 +565,7 @@ const formatDate = (dateStr: string) => {
     if (!dateStr) return '—';
     const d = new Date(dateStr);
     if (isNaN(d.getTime())) return '—';
-    return new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(d);
+    return new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit' }).format(d);
 };
 
 const getDaysSeverity = (days: number) => {
@@ -463,14 +583,15 @@ const exportCSV = (full: boolean) => {
     if (filteredItems.value.length === 0) return;
     let csv: string;
     if (full) {
-        csv = 'ID;Сущность;Ссылка;База;Основной продукт;Товары сделки;Кросс;ОКВЭД;Компания;ИНН;Ответственный;Отдел;Стадия;Воронка;Последний контакт;Дней без движения;Сумма;Связанных сделок\n';
+        csv = 'ID;Сущность;Ссылка;База;Основной продукт;Товары (кратко);Товары (полное);Кросс;ОКВЭД;Компания;ИНН;Ответственный;Отдел;Стадия;Воронка;Последний контакт;Дней без движения;Сумма;Связанных сделок\n';
         filteredItems.value.forEach(i => {
             csv += [
                 i.id,
                 i.entity_type === 'deal' ? 'Сделка' : 'Лид',
                 b24Link(i),
                 i.base_name,
-                i.product_name,
+                shortenProductName(i.product_name),
+                shortenProductsList(i.products_list).join(', '),
                 i.products_list,
                 i.is_cross_sale ? 'да' : 'нет',
                 i.okved,
@@ -507,84 +628,110 @@ onMounted(() => {
     loadDictionaries();
     loadStuck();
 });
+onUnmounted(stopPolling);
 </script>
 
 <style scoped>
 .stuck-entities { width: 100%; font-family: Arial, sans-serif; }
-.header-row { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #f5f6fa; padding-bottom: 15px; margin-bottom: 20px; flex-wrap: wrap; gap: 15px; }
-.subtitle { color: #7f8c8d; font-size: 13px; margin: 5px 0 0; max-width: 700px; }
+.header-row { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #f5f6fa; padding-bottom: 12px; margin-bottom: 14px; flex-wrap: wrap; gap: 12px; }
+.subtitle { color: #7f8c8d; font-size: 13px; margin: 4px 0 0; max-width: 720px; }
 .header-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .entity-toggle { display: flex; gap: 8px; }
-.toggle-btn { background: #ecf0f1; border: none; padding: 10px 18px; border-radius: 6px; cursor: pointer; font-weight: bold; color: #34495e; font-size: 14px; transition: 0.2s; }
+.toggle-btn { background: #ecf0f1; border: none; padding: 9px 16px; border-radius: 6px; cursor: pointer; font-weight: bold; color: #34495e; font-size: 13px; transition: 0.2s; }
 .toggle-btn.active { background: #3498db; color: white; }
-.btn-settings { background: #f4f6f7; border: 1px solid #ddd; padding: 9px 14px; border-radius: 6px; cursor: pointer; color: #34495e; font-size: 13px; font-weight: bold; }
+.btn-settings { background: #f4f6f7; border: 1px solid #ddd; padding: 8px 13px; border-radius: 6px; cursor: pointer; color: #34495e; font-size: 13px; font-weight: bold; }
 .btn-settings:hover { background: #e8ecee; }
-.settings-card { background: white; border: 1px solid #eee; border-left: 4px solid #3498db; border-radius: 10px; padding: 15px 20px; margin-bottom: 20px; }
+.settings-card { background: white; border: 1px solid #eee; border-left: 4px solid #3498db; border-radius: 10px; padding: 14px 18px; margin-bottom: 14px; }
 .settings-label { display: block; font-size: 11px; font-weight: bold; color: #7f8c8d; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 8px; }
 .settings-row { display: flex; gap: 10px; flex-wrap: wrap; }
-.settings-row .filter-input { flex: 1; min-width: 260px; }
+.settings-row .filter-input { flex: 1; min-width: 240px; }
 .settings-hint { display: block; margin-top: 8px; color: #95a5a6; font-size: 12px; }
 .btn-save { background: #3498db; color: white; border: none; padding: 9px 18px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 13px; }
 .btn-save:hover { background: #2980b9; }
-.filters-card { background: white; padding: 20px; border-radius: 10px; border: 1px solid #eee; margin-bottom: 20px; display: flex; gap: 15px; flex-wrap: wrap; align-items: flex-end; box-shadow: 0 2px 10px rgba(0,0,0,0.02); }
-.filter-group { flex: 1; min-width: 155px; display: flex; flex-direction: column; gap: 6px; }
-.filter-group label { font-size: 11px; font-weight: bold; color: #7f8c8d; text-transform: uppercase; letter-spacing: 0.4px; }
-.filter-input { padding: 9px 12px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; background: white; color: #2c3e50; outline: none; width: 100%; box-sizing: border-box; }
-.filter-actions { min-width: 230px; }
-.cross-checkbox { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: bold; color: #d35400; background: #fef5e7; border: 1px solid #fad7a0; padding: 6px 10px; border-radius: 6px; cursor: pointer; text-transform: none !important; letter-spacing: 0 !important; }
-.export-buttons { display: flex; gap: 8px; }
-.btn-export { padding: 10px 14px; background: #27ae60; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 13px; white-space: nowrap; }
+
+.filters-card { background: white; padding: 14px 16px; border-radius: 10px; border: 1px solid #eee; margin-bottom: 14px; display: flex; gap: 10px 12px; flex-wrap: wrap; align-items: flex-end; box-shadow: 0 2px 10px rgba(0,0,0,0.02); }
+.filter-group { flex: 1; min-width: 130px; display: flex; flex-direction: column; gap: 5px; }
+.filter-group label { font-size: 10px; font-weight: bold; color: #7f8c8d; text-transform: uppercase; letter-spacing: 0.4px; }
+.filter-input { padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; background: white; color: #2c3e50; outline: none; width: 100%; box-sizing: border-box; }
+.filter-actions { min-width: 210px; }
+.checks-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.tm-checkbox, .cross-checkbox { display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: bold; padding: 5px 9px; border-radius: 6px; cursor: pointer; text-transform: none !important; letter-spacing: 0 !important; }
+.tm-checkbox { color: #1e8449; background: #eafaf1; border: 1px solid #a9dfbf; }
+.cross-checkbox { color: #d35400; background: #fef5e7; border: 1px solid #fad7a0; }
+.export-buttons { display: flex; gap: 6px; }
+.btn-export { padding: 8px 12px; background: #27ae60; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 12px; white-space: nowrap; }
 .btn-export:hover:not(:disabled) { background: #2ecc71; }
-.btn-export-ids { padding: 10px 12px; background: #f4f6f7; color: #34495e; border: 1px solid #ddd; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 13px; white-space: nowrap; }
+.btn-export-ids { padding: 8px 10px; background: #f4f6f7; color: #34495e; border: 1px solid #ddd; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 12px; white-space: nowrap; }
 .btn-export-ids:hover:not(:disabled) { background: #e8ecee; }
 .btn-export:disabled, .btn-export-ids:disabled { background: #bdc3c7; color: white; cursor: not-allowed; border-color: #bdc3c7; }
-.error-banner { background: #fdedec; border: 1px solid #e74c3c; color: #c0392b; padding: 12px 18px; border-radius: 8px; margin-bottom: 15px; font-size: 14px; }
-.warn-banner { background: #fffcf5; border: 1px solid #f39c12; padding: 14px 18px; border-radius: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 15px; flex-wrap: wrap; font-size: 13px; color: #d35400; }
-.warn-sub { display: block; color: #a04000; font-size: 12px; margin-top: 4px; font-weight: normal; }
-.btn-warn { background: #f39c12; color: white; border: none; padding: 9px 16px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 13px; white-space: nowrap; }
+
+.error-banner { background: #fdedec; border: 1px solid #e74c3c; color: #c0392b; padding: 12px 16px; border-radius: 8px; margin-bottom: 12px; font-size: 13px; }
+.warn-banner { background: #fffcf5; border: 1px solid #f39c12; padding: 12px 16px; border-radius: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; color: #d35400; }
+.warn-sub { display: block; color: #a04000; font-size: 12px; margin-top: 3px; font-weight: normal; }
+.btn-warn { background: #f39c12; color: white; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 12px; white-space: nowrap; }
 .btn-warn:hover:not(:disabled) { background: #e67e22; }
 .btn-warn:disabled { background: #bdc3c7; cursor: not-allowed; }
-.sync-message { font-size: 13px; color: #27ae60; margin-bottom: 15px; font-weight: bold; }
-.card { background: white; padding: 20px; border-radius: 10px; border: 1px solid #eee; box-shadow: 0 2px 10px rgba(0,0,0,0.02); }
-.table-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 15px; margin-bottom: 15px; flex-wrap: wrap; }
-.search-input { max-width: 420px; }
+.sync-message { font-size: 13px; color: #27ae60; margin-bottom: 12px; font-weight: bold; }
+
+.card { background: white; padding: 16px 18px; border-radius: 10px; border: 1px solid #eee; box-shadow: 0 2px 10px rgba(0,0,0,0.02); }
+.table-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.search-input { max-width: 400px; }
 .stats-line { font-size: 13px; color: #7f8c8d; }
 .table-responsive { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.data-table { width: 100%; border-collapse: collapse; min-width: 1300px; }
-.data-table th, .data-table td { padding: 11px 12px; border-bottom: 1px solid #f0f0f0; text-align: left; font-size: 13px; white-space: nowrap; }
-.data-table th { background: #f5f6fa; color: #7f8c8d; font-weight: bold; }
-.empty { text-align: center; color: #7f8c8d; padding: 25px !important; }
-.muted { color: #95a5a6; font-size: 12px; }
-.id-badge { background: #e3f2fd; color: #2980b9; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 12px; display: inline-block; }
+
+.data-table { width: 100%; border-collapse: collapse; table-layout: fixed; min-width: 820px; }
+.modal-table { table-layout: auto; min-width: 580px; }
+.data-table th, .data-table td { padding: 9px 10px; border-bottom: 1px solid #f0f0f0; text-align: left; font-size: 12.5px; vertical-align: top; }
+.data-table th { background: #f5f6fa; color: #7f8c8d; font-weight: bold; font-size: 11px; text-transform: uppercase; letter-spacing: 0.3px; }
+.data-table tbody tr:hover { background: #fafcff; }
+.cell-wrap { white-space: normal; word-break: break-word; line-height: 1.35; }
+.cell-id { white-space: nowrap; }
+.primary-text { font-weight: bold; color: #2c3e50; }
+.sub-line { font-size: 11px; color: #7f8c8d; margin-top: 3px; }
+.clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+.id-line { margin-bottom: 5px; }
+.stuck-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.id-badge { background: #e3f2fd; color: #2980b9; padding: 3px 7px; border-radius: 4px; font-weight: bold; font-size: 12px; display: inline-block; }
 .id-link { text-decoration: none; border: 1px solid #bbdefb; cursor: pointer; }
 .id-link:hover { background: #2980b9; color: white; }
-.goods-cell { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
-.goods-link { cursor: pointer; border-bottom: 1px dashed #bdc3c7; color: #2c3e50; }
-.goods-link:hover { color: #2980b9; border-bottom-color: #2980b9; }
-.cross-badge { background: #fef5e7; color: #d35400; border: 1px solid #fad7a0; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: bold; margin-left: 6px; }
+
+.goods-list { display: flex; flex-direction: column; gap: 3px; cursor: pointer; }
+.goods-item { color: #2c3e50; font-size: 12px; line-height: 1.3; padding: 2px 6px; background: #f6f8fc; border-radius: 4px; border-left: 2px solid #4c6fff; }
+.goods-list:hover .goods-item { background: #eef2ff; color: #2980b9; }
+.goods-muted { color: #95a5a6 !important; border-left-color: #d5dbe8 !important; background: #fafafa !important; }
+.more-badge { font-size: 10px; font-weight: bold; color: #4c6fff; align-self: flex-start; padding-left: 4px; }
+.badges-row { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+
+.tariff-badge { background: #eef2ff; color: #3a59e8; border: 1px solid #c7d4ff; padding: 1px 5px; border-radius: 4px; font-size: 10px; font-weight: bold; }
+.cross-badge { background: #fef5e7; color: #d35400; border: 1px solid #fad7a0; padding: 1px 5px; border-radius: 4px; font-size: 10px; font-weight: bold; }
 .main-badge { background: #eafaf1; color: #1e8449; border: 1px solid #a9dfbf; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: bold; }
-.okved-badge { background: #f4ecf7; color: #7d3c98; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: bold; }
-.company-cell { max-width: 220px; }
-.company-name { font-weight: bold; overflow: hidden; text-overflow: ellipsis; }
+
+.company-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .inn { font-size: 11px; color: #95a5a6; }
-.category { font-size: 11px; color: #95a5a6; }
-.dept-badge { background: #f4f6f7; color: #34495e; padding: 3px 8px; border-radius: 4px; font-size: 12px; }
-.days-badge { padding: 4px 10px; border-radius: 12px; font-weight: bold; font-size: 12px; display: inline-block; }
+.okved-badge { background: #f4ecf7; color: #7d3c98; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: bold; }
+.dept-badge { display: inline-block; margin-top: 4px; background: #f4f6f7; color: #34495e; padding: 2px 6px; border-radius: 4px; font-size: 11px; }
+.days-badge { padding: 2px 7px; border-radius: 10px; font-weight: bold; font-size: 11px; display: inline-block; }
 .severity-low { background: #fef9e7; color: #d68910; }
 .severity-medium { background: #fbeee6; color: #d35400; }
 .severity-high { background: #fdedec; color: #c0392b; }
-.note { margin: 15px 0 0; font-size: 12px; color: #95a5a6; line-height: 1.5; }
+
+.empty { text-align: center; color: #7f8c8d; padding: 25px !important; }
+.muted { color: #95a5a6; font-size: 12px; }
+.note { margin: 14px 0 0; font-size: 12px; color: #95a5a6; line-height: 1.5; }
 .note code { background: #f5f6fa; padding: 1px 5px; border-radius: 3px; }
+.full-legal-name { font-size: 11px; color: #95a5a6; margin-top: 4px; line-height: 1.35; }
+
 .modal-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); display: flex; justify-content: center; align-items: center; z-index: 1000; padding: 20px; }
 .modal-content { background: white; border-radius: 12px; width: 100%; max-width: 950px; max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
-.modal-header { display: flex; justify-content: space-between; align-items: center; padding: 20px; border-bottom: 1px solid #eee; }
+.modal-header { display: flex; justify-content: space-between; align-items: center; padding: 18px 20px; border-bottom: 1px solid #eee; }
 .btn-close { background: none; border: none; font-size: 20px; cursor: pointer; color: #7f8c8d; }
 .btn-close:hover { color: #e74c3c; }
 .modal-body { padding: 20px; overflow-y: auto; }
-.deal-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 20px; background: #f8f9fa; padding: 15px; border-radius: 8px; margin-bottom: 15px; font-size: 13px; color: #2c3e50; }
+.deal-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 18px; background: #f8f9fa; padding: 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; color: #2c3e50; }
 .info-label { color: #7f8c8d; }
 .modal-warn { background: #fffcf5; border: 1px solid #f39c12; color: #d35400; padding: 10px 14px; border-radius: 6px; font-size: 13px; margin-bottom: 12px; }
-.totals { display: flex; justify-content: space-between; align-items: center; gap: 15px; flex-wrap: wrap; margin-top: 15px; padding-top: 12px; border-top: 1px solid #eee; font-size: 13px; color: #34495e; }
+.totals { display: flex; justify-content: space-between; align-items: center; gap: 15px; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid #eee; font-size: 13px; color: #34495e; }
 .diff-warn { color: #c0392b; font-weight: bold; }
 .diff-ok { color: #27ae60; font-weight: bold; }
 @media (max-width: 768px) {
