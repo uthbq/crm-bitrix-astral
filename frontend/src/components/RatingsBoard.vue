@@ -28,9 +28,12 @@ async function api(path: string): Promise<{ ok: boolean; data: any; message: str
     const res = await fetch(`${API}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     const ct = res.headers.get('content-type') || '';
     if (!ct.includes('json')) {
-      return { ok: false, data: null, message: res.status === 404
-        ? `Роут ${path.split('?')[0]} не зарегистрирован на сервере`
-        : `Сервер вернул не-JSON (HTTP ${res.status})` };
+      return {
+        ok: false, data: null,
+        message: res.status === 404
+          ? `Роут ${path.split('?')[0]} не зарегистрирован на сервере`
+          : `Сервер вернул не-JSON (HTTP ${res.status})`
+      };
     }
     const data = await res.json();
     if (!res.ok) return { ok: false, data, message: data?.error || `HTTP ${res.status}` };
@@ -83,7 +86,7 @@ const f = reactive({
   metric: 'quality' as MetricKey,
   period: 'month' as PeriodKey,
   baseId: '' as string | number,
-  deptId: '' as string | number,
+  deptId: 'TM_ALL' as string | number,
   minVolume: 5,
   topN: 10,
   sortKey: 'quality' as string,
@@ -113,8 +116,10 @@ function range(period: PeriodKey, shift = 0): { start: string; end: string; labe
   const y = n.getUTCFullYear(), m = n.getUTCMonth(), d = n.getUTCDate();
   if (period === 'day') {
     const base = Date.UTC(y, m, d) + shift * DAY;
-    return { start: iso(base), end: iso(base),
-      label: new Date(base).toLocaleDateString('ru-RU', { day: '2-digit', month: 'long', timeZone: 'UTC' }) };
+    return {
+      start: iso(base), end: iso(base),
+      label: new Date(base).toLocaleDateString('ru-RU', { day: '2-digit', month: 'long', timeZone: 'UTC' })
+    };
   }
   if (period === 'week') {
     const dow = (n.getUTCDay() + 6) % 7;
@@ -127,8 +132,10 @@ function range(period: PeriodKey, shift = 0): { start: string; end: string; labe
     const first = Date.UTC(y, m + shift, 1);
     const dt = new Date(first);
     const last = Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0);
-    return { start: iso(first), end: iso(last),
-      label: dt.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' }) };
+    return {
+      start: iso(first), end: iso(last),
+      label: dt.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+    };
   }
   const yy = y + shift;
   return { start: `${yy}-01-01`, end: `${yy}-12-31`, label: String(yy) };
@@ -329,7 +336,10 @@ function sortBy(k: string) {
   else { f.sortKey = k; f.sortDir = 'desc'; }
 }
 function reset() {
-  Object.assign(f, { metric: 'quality', period: 'month', baseId: '', deptId: '', minVolume: 5, topN: 10, sortKey: 'quality', sortDir: 'desc', density: 'cozy', deltas: true });
+  Object.assign(f, {
+    metric: 'quality', period: 'month', baseId: '', deptId: 'TM_ALL',
+    minVolume: 5, topN: 10, sortKey: 'quality', sortDir: 'desc', density: 'cozy', deltas: true
+  });
   search.value = '';
   say('Параметры сброшены');
 }
@@ -516,16 +526,17 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
       </div>
 
       <div class="rb-tools">
+        <label class="rb-fg"><span>Отдел</span>
+          <select class="rb-input" v-model="f.deptId">
+            <option value="TM_ALL">★ Весь ТМ (Корп + Масс)</option>
+            <option value="">Все отделы (вкл. ОП)</option>
+            <option v-for="d in departments" :key="d.id" :value="d.id">{{ d.name }}</option>
+          </select>
+        </label>
         <label class="rb-fg"><span>База</span>
           <select class="rb-input" v-model="f.baseId">
             <option value="">Все базы</option>
             <option v-for="b in bases" :key="b.id" :value="b.id">{{ b.name }}</option>
-          </select>
-        </label>
-        <label class="rb-fg"><span>Отдел</span>
-          <select class="rb-input" v-model="f.deptId">
-            <option value="">Все отделы</option>
-            <option v-for="d in departments" :key="d.id" :value="d.id">{{ d.name }}</option>
           </select>
         </label>
         <label class="rb-fg"><span>Поиск</span>
@@ -641,9 +652,9 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
     <section class="rb-card">
       <div class="rb-card-head">
         <h3><i class="fas fa-table-list"></i> Все сотрудники ({{ tableRows.length }})</h3>
-        <span class="rb-muted">клик по заголовку — сортировка · клик по строке — карточка сотрудника</span>
+        <span class="rb-muted">шапка и сотрудник закреплены при прокрутке · клик по строке открывает карточку</span>
       </div>
-      <div class="rb-scroll">
+      <div class="rb-scroll tall">
         <table class="rb-table">
           <thead>
             <tr>
@@ -686,7 +697,7 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
       </div>
       <p class="rb-note">
         Конверсия = качественные лиды / взятые в работу. % дозвона = разговоры / исходящие наборы.
-        При нулевом знаменателе показывается прочерк, а не 0%. Динамика сравнивается с предыдущим календарным периодом той же длины.
+        По умолчанию показаны только сотрудники отделов ТМ (Корп + Масс).
       </p>
     </section>
 
@@ -755,13 +766,15 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
                 <div v-if="drillLoading" class="rb-empty sm"><i class="fas fa-spinner spin"></i> Поиск карточек…</div>
                 <div v-else class="rb-scroll short">
                   <table class="rb-table mini">
-                    <thead><tr><th>ID</th><th>Дата</th><th>База</th><th>Компания</th><th>Товары / тарифы</th><th class="num">Сумма</th></tr></thead>
+                    <thead><tr><th>Карточка</th><th>Дата</th><th>База</th><th>Компания</th><th>Товары / тарифы</th><th class="num">Сумма</th></tr></thead>
                     <tbody>
                       <tr v-if="!drill.length"><td colspan="6" class="rb-empty sm">Карточек не найдено</td></tr>
                       <tr v-for="it in drill" :key="it.type + it.b24_id">
                         <td>
-                          <a v-if="b24(it.type, it.b24_id)" :href="b24(it.type, it.b24_id)" target="_blank" rel="noopener" class="rb-id">#{{ it.b24_id }}</a>
-                          <span v-else class="rb-id">#{{ it.b24_id }}</span>
+                          <a v-if="b24(it.type, it.b24_id)" :href="b24(it.type, it.b24_id)" target="_blank" rel="noopener" class="rb-id">
+                            {{ it.type === 'deal' ? 'Сделка' : 'Лид' }} #{{ it.b24_id }}
+                          </a>
+                          <span v-else class="rb-id">{{ it.type === 'deal' ? 'Сделка' : 'Лид' }} #{{ it.b24_id }}</span>
                         </td>
                         <td class="rb-muted">{{ String(it.created_at || '').slice(0, 10) }}</td>
                         <td class="clip">{{ it.base_name || '—' }}</td>
@@ -811,9 +824,7 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
 .rb-btn:hover:not(:disabled) { border-color: var(--accent, #4c6fff); color: var(--accent, #4c6fff); background: #eef2ff; }
 .rb-btn:disabled { opacity: .5; cursor: not-allowed; }
 .rb-btn.primary { background: linear-gradient(135deg, var(--accent, #4c6fff), var(--accent-hover, #3a59e8)); color: #fff; border-color: transparent; }
-.rb-btn.primary:hover:not(:disabled) { filter: brightness(1.06); color: #fff; }
 .rb-btn.success { background: linear-gradient(135deg, var(--success, #0fa968), #0d9460); color: #fff; border-color: transparent; }
-.rb-btn.success:hover:not(:disabled) { filter: brightness(1.06); color: #fff; }
 .rb-btn.sm { padding: 6px 11px; font-size: 12px; }
 .rb-btn.full { width: 100%; height: 38px; }
 
@@ -838,7 +849,6 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
 .rb-view-chip:hover { border-color: var(--accent, #4c6fff); color: var(--accent, #4c6fff); }
 .rb-view-chip i { opacity: .55; } .rb-view-chip i:hover { opacity: 1; color: #e5484d; }
 .rb-view-add { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; border: 1px dashed #cbd5e1; background: transparent; color: var(--text-muted, #68758c); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
-.rb-view-add:hover { border-color: var(--accent, #4c6fff); color: var(--accent, #4c6fff); }
 .rb-view-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
 .rb-view-form .rb-input { flex: 1; min-width: 240px; }
 
@@ -848,13 +858,11 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
 .rb-chips { display: flex; gap: 7px; flex-wrap: wrap; }
 .rb-mchip { --h: #3b66f5; display: inline-flex; align-items: center; gap: 7px; padding: 8px 13px; border-radius: 10px; border: 1px solid var(--border, #e4e9f2); background: #f8f9fc; color: var(--text, #182338); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; }
 .rb-mchip i { color: var(--h); }
-.rb-mchip:hover { border-color: var(--h); background: #fff; }
 .rb-mchip.active { background: var(--h); color: #fff; border-color: transparent; box-shadow: 0 3px 10px rgba(24,35,56,.14); }
 .rb-mchip.active i { color: #fff; }
 
 .rb-seg { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: #f1f4f9; border: 1px solid var(--border, #e4e9f2); }
 .rb-seg button { flex: 1; border: none; border-radius: 7px; background: transparent; color: var(--text-muted, #68758c); font: inherit; font-size: 12px; font-weight: 700; padding: 7px 9px; cursor: pointer; white-space: nowrap; }
-.rb-seg button:hover { color: var(--text, #182338); }
 .rb-seg button.active { background: #fff; color: var(--accent, #4c6fff); box-shadow: 0 1px 4px rgba(24,35,56,.1); }
 
 .rb-tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px 14px; align-items: end; }
@@ -865,17 +873,13 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
 .rb-input:focus { border-color: var(--accent, #4c6fff); box-shadow: 0 0 0 3px rgba(76,111,255,.14); }
 
 .rb-search-box { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 11px; border: 1px solid var(--border, #e4e9f2); border-radius: 9px; background: #fff; box-sizing: border-box; }
-.rb-search-box:focus-within { border-color: var(--accent, #4c6fff); box-shadow: 0 0 0 3px rgba(76,111,255,.14); }
 .rb-search-box i { color: #94a3b8; font-size: 12px; }
 .rb-search-box input { border: none; outline: none; background: transparent; flex: 1; min-width: 0; font: inherit; font-size: 13px; color: var(--text, #182338); }
 .rb-clr { background: none; border: none; color: #94a3b8; cursor: pointer; padding: 2px; }
-.rb-clr:hover { color: #e5484d; }
 
 .rb-range { width: 100%; accent-color: var(--accent, #4c6fff); margin: 10px 0; cursor: pointer; }
 .rb-check-pill { display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 12px; border: 1px solid var(--border, #e4e9f2); border-radius: 9px; background: #f8f9fc; font-size: 12px; font-weight: 600; color: var(--text, #182338); cursor: pointer; box-sizing: border-box; }
-.rb-check-pill input { accent-color: var(--accent, #4c6fff); }
 
-/* ПОДИУМ */
 .rb-podium { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; align-items: stretch; }
 .rb-ped { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 16px; border-radius: 14px; border: 1px solid var(--border, #e4e9f2); background: #fff; cursor: pointer; transition: transform .18s, box-shadow .18s; }
 .rb-ped:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgba(24,35,56,.09); }
@@ -913,7 +917,6 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
 .ch-bar i { display: block; height: 100%; border-radius: 4px; }
 .ch-vl { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-/* ДИСЦИПЛИНЫ */
 .rb-disc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
 .rb-disc { padding: 16px 18px; border-top: 3px solid var(--h); }
 .rb-disc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 12px; }
@@ -933,24 +936,23 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
 .disc-val b { font-size: 14px; font-variant-numeric: tabular-nums; }
 .disc-val em { font-style: normal; font-size: 11px; color: var(--text-muted, #68758c); }
 
-/* ТАБЛИЦА */
-.rb-scroll { width: 100%; overflow-x: auto; }
-.rb-scroll.short { max-height: 300px; overflow-y: auto; }
-.rb-table { width: 100%; border-collapse: collapse; min-width: 980px; }
+.rb-scroll { width: 100%; overflow: auto; }
+.rb-scroll.tall { max-height: 520px; }
+.rb-scroll.short { max-height: 300px; }
+.rb-table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 980px; }
 .rb-table.mini { min-width: 600px; }
 .rb-table th, .rb-table td { padding: 11px 12px; border-bottom: 1px solid #eef1f6; text-align: left; font-size: 13px; white-space: nowrap; }
 .compact .rb-table th, .compact .rb-table td { padding: 7px 10px; font-size: 12px; }
-.rb-table th { position: sticky; top: 0; z-index: 2; background: #f6f8fc; color: var(--text-muted, #68758c); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; cursor: pointer; user-select: none; }
+.rb-table th { position: sticky; top: 0; z-index: 3; background: #f6f8fc; color: var(--text-muted, #68758c); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; cursor: pointer; user-select: none; }
 .rb-table th:hover { color: var(--text, #182338); }
 .th-in { display: inline-flex; align-items: center; gap: 5px; }
 .rb-table th .fa-sort { opacity: .35; font-size: 10px; }
 .rb-table th .fa-sort.act { opacity: 1; color: var(--accent, #4c6fff); }
 .rb-table tbody tr { cursor: pointer; transition: background .12s; }
-.rb-table tbody tr:hover { background: #f5f8ff; }
+.rb-table tbody tr:hover td { background: #f5f8ff; }
 .rb-table.mini tbody tr { cursor: default; }
-.sticky { position: sticky; left: 0; background: #fff; z-index: 1; }
-.rb-table tbody tr:hover .sticky { background: #f5f8ff; }
-.rb-table th.sticky { z-index: 3; background: #f6f8fc; }
+.sticky { position: sticky; left: 0; background: #fff; z-index: 2; box-shadow: 2px 0 6px -2px rgba(0,0,0,.08); }
+.rb-table th.sticky { z-index: 5; background: #f6f8fc; box-shadow: 2px 0 6px -2px rgba(0,0,0,.1); }
 .num { text-align: right; }
 .ava-xs { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; margin-right: 8px; font-size: 10px; font-weight: 800; background: #eef2ff; color: #3a59e8; vertical-align: middle; }
 .frac-sm { display: block; font-style: normal; font-size: 10px; color: var(--text-muted, #68758c); }
@@ -967,7 +969,6 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
 .rb-empty.sm { padding: 16px !important; }
 .rb-note { margin: 12px 0 0; font-size: 12px; color: var(--text-muted, #68758c); line-height: 1.5; }
 
-/* DRAWER */
 .rb-drawer { position: fixed; inset: 0; background: rgba(15,23,42,.45); backdrop-filter: blur(2px); z-index: 1000; display: flex; justify-content: flex-end; }
 .rb-dcard { width: min(920px, 100%); height: 100%; background: #f8f9fc; display: flex; flex-direction: column; box-shadow: -16px 0 40px rgba(15,23,42,.18); }
 .rb-dhead { background: #fff; padding: 18px 22px; border-bottom: 1px solid var(--border, #e4e9f2); display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; }
@@ -976,7 +977,6 @@ onUnmounted(() => { cancelAnimationFrame(raf); clearTimeout(deb); clearTimeout(t
 .rb-dava { width: 50px; height: 50px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 17px; background: #eef2ff; color: #3a59e8; flex-shrink: 0; }
 .rb-dacts { display: flex; gap: 8px; align-items: center; }
 .rb-close { width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--border, #e4e9f2); background: #f4f6fb; color: var(--text-muted, #68758c); cursor: pointer; }
-.rb-close:hover { background: #fdecec; color: #e5484d; border-color: #f8c9cb; }
 .rb-dbody { flex: 1; padding: 18px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
 .rb-dkpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .rb-dk { background: #fff; border: 1px solid var(--border, #e4e9f2); border-left: 3px solid #3b66f5; border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
@@ -1000,7 +1000,6 @@ a.rb-id:hover { background: #3a59e8; color: #fff; }
 .rb-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1200; display: flex; align-items: center; gap: 10px; background: #182338; color: #fff; padding: 11px 16px; border-radius: 12px; box-shadow: 0 12px 30px rgba(15,23,42,.25); font-size: 13px; }
 .rb-toast > i { color: #34d399; }
 .rb-undo { display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,.15); border: none; color: #fff; padding: 5px 10px; border-radius: 7px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
-.rb-undo:hover { background: var(--accent, #4c6fff); }
 .rb-x { background: none; border: none; color: #cbd5e1; cursor: pointer; }
 
 .pop-enter-active, .pop-leave-active { transition: .2s ease; }

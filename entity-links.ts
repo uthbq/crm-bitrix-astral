@@ -252,7 +252,7 @@ async function linkFieldProducts(): Promise<{ leads: number; deals: number; unma
               upsertProd.run(s, null);
             }
           }
-        } catch { /* ignore */ }
+        } catch {  }
       }
     })();
   };
@@ -271,7 +271,6 @@ async function linkFieldProducts(): Promise<{ leads: number; deals: number; unma
         const fromField = resolveProduct(r.product_field, idx);
         const fromTariffs = fromField ? null : resolveProduct(r.product_tariffs, idx);
         const pid = fromField || fromTariffs;
-        // Не затираем продукт, ранее подтянутый из товарных строк связанной сделки
         if (!pid && r.product_source === 'rows' && r.product_id) continue;
         const src = fromField ? 'field' : (fromTariffs ? 'tariffs' : 'none');
         if (!pid && r.product_field) unmatchedLeads++;
@@ -541,7 +540,7 @@ export async function suggestInnByNames(limit: number = NAME_MATCH_PER_RUN): Pro
           exact ? 0.9 : 0.65,
           exact ? 'точное совпадение названия, головная организация' : 'частичное совпадение названия — требует проверки');
         found++;
-      } catch { /* пропустим */ }
+      } catch {  }
     }
     logSync('inn_by_name', 'success', found, Date.now() - t0,
       `предложений ИНН: ${found}; проверено карточек: ${queue.length}`);

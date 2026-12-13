@@ -329,7 +329,6 @@ onUnmounted(() => { clearInterval(ticker); clearTimeout(toastTimer); });
       </button>
     </nav>
 
-    <!-- ПОКРЫТИЕ -->
     <section v-if="tab === 'coverage'" class="grid2">
       <div class="panel">
         <h3><i class="fas fa-chart-simple"></i> Заполненность связей</h3>
@@ -368,7 +367,6 @@ onUnmounted(() => { clearInterval(ticker); clearTimeout(toastTimer); });
       </div>
     </section>
 
-    <!-- ПРОДУКТЫ БЕЗ СВЯЗИ -->
     <section v-else-if="tab === 'products'" class="panel wide">
       <div class="phead">
         <h3><i class="fas fa-link-slash"></i> Поле «Продукт» не сопоставлено со справочником</h3>
@@ -424,7 +422,6 @@ onUnmounted(() => { clearInterval(ticker); clearTimeout(toastTimer); });
       </div>
     </section>
 
-    <!-- НЕОДНОЗНАЧНЫЕ БАЗЫ -->
     <section v-else-if="tab === 'ambiguous'" class="panel wide">
       <h3><i class="fas fa-code-branch"></i> Несколько баз на один ИНН</h3>
       <p class="note">
@@ -456,7 +453,6 @@ onUnmounted(() => { clearInterval(ticker); clearTimeout(toastTimer); });
       </div>
     </section>
 
-    <!-- ИНН ПО НАЗВАНИЮ -->
     <section v-else class="panel wide">
       <div class="phead">
         <h3><i class="fas fa-magnifying-glass-location"></i> ИНН найден по названию компании</h3>
@@ -500,7 +496,6 @@ onUnmounted(() => { clearInterval(ticker); clearTimeout(toastTimer); });
       </div>
     </section>
 
-    <!-- МОДАЛКА СВЯЗЫВАНИЯ -->
     <transition name="pop">
       <div v-if="linkModal" class="overlay" @click.self="linkModal = null">
         <div class="modal">

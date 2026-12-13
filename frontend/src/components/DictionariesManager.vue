@@ -44,7 +44,6 @@ const newSegment = reactive({ name: '', entity: 'lead' });
 const newReasonName = ref('');
 const newOkved = reactive({ code: '', name: '' });
 
-// Выбор основного продукта только для одной активной строки базы (вместо 300k <option>)
 const editingBaseId = ref<number | null>(null);
 const baseProductSearch = ref('');
 

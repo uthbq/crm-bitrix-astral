@@ -14,6 +14,8 @@ import CompaniesBoard from './components/CompaniesBoard.vue';
 import DataQuality from './components/DataQuality.vue';
 import ReportsCenter from './components/ReportsCenter.vue';
 import UsersManager from './components/UsersManager.vue';
+import TransferredLeads from './components/TransferredLeads.vue';
+import DepartmentPlans2027 from './components/DepartmentPlans2027.vue';
 
 const token = ref('');
 const authError = ref('');
@@ -35,7 +37,8 @@ const displayLogin = computed(() =>
 
 const activeTabTitle = computed(() => {
   const map: Record<string, string> = {
-    dashboard: 'Дашборд', reports: 'Отчёты и конверсии', ratings: 'Доска почёта',
+    dashboard: 'Дашборд', 'dept-plans': 'Департамент ТМ · План / Факт',
+    transferred: 'Переданные лиды', reports: 'Отчёты и конверсии', ratings: 'Доска почёта',
     teams: 'Команды и воронки', companies: 'Компании', quality: 'Качество данных',
     stuck: 'Зависшие карточки', users: 'Сотрудники', departments: 'Отделы',
     plans: 'Планы и нормативы', dictionaries: 'Справочники', mappings: 'Соответствия полей'
@@ -167,6 +170,8 @@ const navGroups = computed(() => [
     title: 'Аналитика',
     items: [
       { key: 'dashboard', icon: 'fa-gauge-high', label: 'Дашборд', show: true },
+      { key: 'dept-plans', icon: 'fa-chart-line', label: 'Департамент · 2027', show: canManage.value },
+      { key: 'transferred', icon: 'fa-paper-plane', label: 'Переданные лиды', show: true },
       { key: 'reports', icon: 'fa-file-lines', label: 'Отчёты и конверсии', show: true },
       { key: 'ratings', icon: 'fa-trophy', label: 'Доска почёта', show: true },
       { key: 'teams', icon: 'fa-rocket', label: 'Команды и воронки', show: canManage.value },
@@ -265,6 +270,12 @@ onMounted(() => {
       <div class="content-wrapper">
         <div v-if="activeTab === 'users' && canManage" class="w-full centered-content">
           <UsersManager :isDirector="isDirector" />
+        </div>
+        <div v-if="activeTab === 'dept-plans' && canManage" class="w-full centered-content">
+          <DepartmentPlans2027 />
+        </div>
+        <div v-if="activeTab === 'transferred'" class="w-full centered-content">
+          <TransferredLeads />
         </div>
         <div v-if="activeTab === 'reports'" class="w-full centered-content">
           <ReportsCenter :userRole="userRole" :managerId="currentManagerId" />

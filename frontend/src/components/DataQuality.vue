@@ -379,7 +379,6 @@ onUnmounted(() => { clearInterval(autoTimer); clearTimeout(toastTimer); });
 
 <template>
   <div class="dq" :class="density">
-    <!-- ШАПКА -->
     <header class="dq-header">
       <div>
         <h2><i class="fas fa-shield-halved"></i> Качество данных</h2>
@@ -402,7 +401,6 @@ onUnmounted(() => { clearInterval(autoTimer); clearTimeout(toastTimer); });
       </div>
     </header>
 
-    <!-- KPI СВОДКА -->
     <div class="dq-kpis">
       <div class="dq-kpi">
         <span>Лидов / с базой</span>
@@ -436,7 +434,6 @@ onUnmounted(() => { clearInterval(autoTimer); clearTimeout(toastTimer); });
       <button class="dq-btn sm" @click="load()">Повторить</button>
     </div>
 
-    <!-- ПАНЕЛЬ ДЕЙСТВИЙ -->
     <section class="dq-card dq-rail">
       <div class="dq-rail-left">
         <button class="dq-btn primary" @click="runLinks" :disabled="busy">
@@ -458,7 +455,6 @@ onUnmounted(() => { clearInterval(autoTimer); clearTimeout(toastTimer); });
       </label>
     </section>
 
-    <!-- ВКЛАДКИ -->
     <nav class="dq-tabs">
       <button v-for="t in TABS" :key="t.key" :class="{ active: tab === t.key }" @click="setTab(t.key)">
         <i class="fas" :class="t.icon"></i> {{ t.label }}
@@ -469,7 +465,6 @@ onUnmounted(() => { clearInterval(autoTimer); clearTimeout(toastTimer); });
       </button>
     </nav>
 
-    <!-- ОБЗОР -->
     <section v-if="tab === 'overview'" class="dq-grid2">
       <div class="dq-card">
         <h3><i class="fas fa-chart-simple"></i> Заполненность связей</h3>
@@ -534,7 +529,6 @@ onUnmounted(() => { clearInterval(autoTimer); clearTimeout(toastTimer); });
       </div>
     </section>
 
-    <!-- АВТОУТВЕРЖДЕНИЕ -->
     <section v-else-if="tab === 'auto'" class="dq-stack">
       <div class="dq-card">
         <div class="dq-card-head">
@@ -627,7 +621,6 @@ onUnmounted(() => { clearInterval(autoTimer); clearTimeout(toastTimer); });
       </div>
     </section>
 
-    <!-- СВЯЗИ -->
     <section v-else-if="tab === 'links'" class="dq-stack">
       <div class="dq-card">
         <div class="dq-card-head">
@@ -708,7 +701,6 @@ onUnmounted(() => { clearInterval(autoTimer); clearTimeout(toastTimer); });
       </div>
     </section>
 
-    <!-- ИНН ПО НАЗВАНИЮ -->
     <section v-else-if="tab === 'inn'" class="dq-card">
       <h3><i class="fas fa-magnifying-glass-location"></i> ИНН найден по названию ({{ innSug.length }})</h3>
       <p class="dq-note">Dadata ищет головную организацию по названию карточки. После подстановки обогащение подтянет ОКВЭД, регион, статус и ЛПР.</p>
@@ -745,7 +737,6 @@ onUnmounted(() => { clearInterval(autoTimer); clearTimeout(toastTimer); });
       </div>
     </section>
 
-    <!-- ПРОБЛЕМЫ -->
     <section v-else class="dq-stack">
       <div v-if="!activeIssues.length" class="dq-card">
         <div class="dq-empty"><i class="fas fa-circle-check c-green"></i> Проблем не обнаружено</div>
@@ -763,7 +754,6 @@ onUnmounted(() => { clearInterval(autoTimer); clearTimeout(toastTimer); });
       <p class="dq-note">Показаны первые 50 записей каждой проверки. Список «товары не загружены» уменьшается по мере синхронизации.</p>
     </section>
 
-    <!-- МОДАЛКА ПРИВЯЗКИ BITRIX ID -->
     <transition name="pop">
       <div v-if="linkModal" class="dq-overlay" @click.self="linkModal = null">
         <div class="dq-modal">

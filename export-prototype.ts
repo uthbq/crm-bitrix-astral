@@ -6,6 +6,7 @@ import { execSync } from 'child_process';
 import Database from 'better-sqlite3';
 
 const SERVER_URL = (process.env.PROTO_API_URL || 'http://localhost:3000').replace(/\/+$/, '');
+const PORTAL_URL = (process.env.B24_PORTAL_URL || process.env.PROTO_PORTAL_URL || '').trim().replace(/\/+$/, '');
 const TIMEOUT = Number(process.env.PROTO_TIMEOUT_MS || 25000);
 
 const CLI_ARGS = Object.fromEntries(
@@ -16,9 +17,6 @@ const CLI_ARGS = Object.fromEntries(
 );
 const MANAGER_ID = Number(CLI_ARGS.manager || process.env.PROTO_MANAGER_ID || 827);
 
-// ============================================================
-// 1. СБОРКА: один JS + один CSS
-// ============================================================
 function findFrontendDir(): string {
   for (const rel of ['frontend', 'client', 'web', '.']) {
     const dir = path.resolve(rel);
@@ -68,7 +66,7 @@ ${baseCfg
     const files = fs.readdirSync(assets);
     const js = files.filter(f => f.endsWith('.js'));
     const css = files.filter(f => f.endsWith('.css'));
-    if (js.length !== 1) throw new Error(`Ожидался 1 JS-бандл, получено ${js.length}: ${js.join(', ')}. Пришли vite.config.ts.`);
+    if (js.length !== 1) throw new Error(`Ожидался 1 JS-бандл, получено ${js.length}: ${js.join(', ')}.`);
     const esc = (s: string, tag: string) => s.replace(new RegExp(`</${tag}`, 'gi'), `<\\/${tag}`);
     return {
       js: esc(fs.readFileSync(path.join(assets, js[0]), 'utf-8'), 'script'),
@@ -80,9 +78,6 @@ ${baseCfg
   }
 }
 
-// ============================================================
-// 2. ПЕРИОДЫ: скользящие + календарные + предыдущие
-// ============================================================
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const shift = (s: string, n: number) => { const [y, m, d] = s.split('-').map(Number); return ymd(new Date(y, m - 1, d + n)); };
 const monthBounds = (ym: string) => {
@@ -138,6 +133,9 @@ function allPeriods(): Period[] {
   return out;
 }
 
+const byKeys = (periods: Period[], keys: string[]): Period[] =>
+  keys.map(k => periods.find(p => p.key === k)).filter((p): p is Period => Boolean(p));
+
 const qs = (p: { s: string; e: string }, extra: Record<string, any> = {}) => {
   const u = new URLSearchParams();
   if (p.s) u.set('startDate', p.s);
@@ -154,9 +152,6 @@ const qsWithPrev = (p: Period, extra: Record<string, any> = {}) => {
   return u.toString();
 };
 
-// ============================================================
-// 3. АВТОРИЗАЦИЯ
-// ============================================================
 function passwords(): string[] {
   const list: string[] = [];
   if (CLI_ARGS.pass) list.push(CLI_ARGS.pass);
@@ -201,9 +196,6 @@ async function login(): Promise<string> {
   throw new Error('Не удалось войти. Передай пароль: --pass=ТВОЙ_ПАРОЛЬ');
 }
 
-// ============================================================
-// 4. СЪЁМ
-// ============================================================
 type Entry = { q: Record<string, string>; data: any };
 function harvester(token: string, label: string) {
   const byPath: Record<string, Entry[]> = {};
@@ -232,7 +224,7 @@ function harvester(token: string, label: string) {
       const data = await res.json();
       (byPath[u.pathname] ||= []).push({ q, data });
       ok++;
-      if (ok % 50 === 0) process.stdout.write(`   ${label}: ${ok} ответов\n`);
+      if (ok % 100 === 0) process.stdout.write(`   ${label}: ${ok} ответов\n`);
       return data;
     } catch (e: any) {
       failed.set(u.pathname, e?.message || 'сеть');
@@ -242,32 +234,31 @@ function harvester(token: string, label: string) {
   return { capture, byPath, count: () => ok, failed };
 }
 
-// ============================================================
-// 5. ФОРМЫ ОТВЕТОВ
-// ============================================================
 const OBJECT_SHAPES: Array<{ re: RegExp; shape: Record<string, any> }> = [
   { re: /^\/api\/companies\/[^/]+/, shape: { company: {}, deal: {}, leads: [], deals: [], rows: [] } },
   { re: /^\/api\/deals\/[^/]+/, shape: { deal: {}, company: {}, rows: [], leads: [], deals: [] } },
   { re: /^\/api\/companies$/, shape: { rows: [], has_more: false, total: 0, limit: 0, offset: 0 } },
-  { re: /^\/api\/analytics\/director-bundle$/, shape: { kpi: {}, prev: {}, managers: [], bases: [], products: {}, refusals: [], okved: [], daily: [], calls: {}, issues: {}, sync: {} } },
-  { re: /^\/api\/analytics\/teams-funnel$/, shape: { categories: [], summary: {}, byDepartment: [], lossStages: [], managersRating: [], companiesRating: [] } },
-  { re: /^\/api\/analytics\/products$/, shape: { salesByProduct: [], salesByGroup: [] } },
+  { re: /^\/api\/analytics\/director-bundle$/, shape: { managers: [], bases: [], dailyStats: [], refusals: [], refusalsByProduct: [], silentManagers: [], productsAndCalls: { leadsByProduct: [], callsStats: {} }, products: { salesByGroup: [], salesByProduct: [], leadsByGroup: [], groupsList: [] }, okved: [], dataIssues: { total: 0, details: {} }, datamart: {} } },
+  { re: /^\/api\/analytics\/transferred-leads$/, shape: { summary: {}, items: [], overdue_days: 3 } },
+  { re: /^\/api\/plans-2027$/, shape: { year: 2027, products: [] } },
+  { re: /^\/api\/analytics\/teams-funnel$/, shape: { categories: [], sources: [], summary: {}, byDepartment: [], lossStages: [], managersRating: [], companiesRating: [] } },
+  { re: /^\/api\/analytics\/products$/, shape: { salesByProduct: [], salesByGroup: [], leadsByGroup: [], groupsList: [] } },
   { re: /^\/api\/analytics\/products-and-calls$/, shape: { leadsByProduct: [], callsStats: {} } },
   { re: /^\/api\/analytics\/company-dimensions$/, shape: { regions: [], statuses: [], ownership: [], timezones: [], segments: [], offHours: { by_timezone: [], total_calls: 0, off_hours_calls: 0, off_hours_share: null, work_window: '' }, notes: [] } },
-  { re: /^\/api\/analytics\/conversions-funnel$/, shape: { steps: [], stages: [], rows: [], bases: [], summary: {} } },
-  { re: /^\/api\/reports\/monthly-payroll$/, shape: { rows: [], totals: {}, month: '' } },
-  { re: /^\/api\/reports\/manager$/, shape: { rows: [], summary: {}, totals: {} } },
-  { re: /^\/api\/calendar\/working-days$/, shape: { working_days: 21, days: [], month: '' } },
+  { re: /^\/api\/analytics\/conversions-funnel$/, shape: { lpr_mapping_configured: false, dumping_mapping_configured: false, interested_mapping_configured: false, totals: {}, selected_rule: null, byBase: [], byManager: [] } },
+  { re: /^\/api\/reports\/monthly-payroll$/, shape: { month: '', startDate: '', endDate: '', rows: [], departments_summary: [] } },
+  { re: /^\/api\/reports\/manager$/, shape: { period: {}, manager: {}, totals: {}, bases: [], weekly_plan: {}, formatted_text: '', notes: [] } },
+  { re: /^\/api\/calendar\/working-days$/, shape: { workingDays: 21, totalDays: 30, weekends: 8, holidays: 0, absences: 0, month: '' } },
   { re: /^\/api\/sync-status$/, shape: { items: [], products_pending: 0, incomplete: false, qualification_unknown: 0, mappings: { roles: [], gaps: [], provisional: [] } } },
   { re: /^\/api\/sync-tuning$/, shape: { api: {}, products_pending: 0, products_waiting_retry: 0, dadata: {}, links: {} } },
   { re: /^\/api\/sync-turbo\/status$/, shape: { running: false, rounds: 0, productsDone: 0, dadataDone: 0, productsPending: 0, dadataPending: 0, config: {} } },
   { re: /^\/api\/data-issues$/, shape: { total: 0, details: {} } },
-  { re: /^\/api\/users\/\d+\/info$/, shape: { qualification: 'обычный', applied_qualification: 'обычный', threshold: 44, qualification_missing: false } },
-  { re: /^\/api\/manager\/\d+\/remainder$/, shape: { total: 0, import_count: 0, quality_count: 0, refusal_count: 0, in_progress_count: 0, no_answer_count: 0, returned_count: 0, threshold: 44, qualification_missing: false, duration_provisional: true } },
+  { re: /^\/api\/users\/\d+\/info$/, shape: { qualification: 'обычный', applied_qualification: 'обычный', threshold: 45, qualification_missing: false } },
+  { re: /^\/api\/manager\/\d+\/remainder$/, shape: { total: 0, import_count: 0, quality_count: 0, refusal_count: 0, in_progress_count: 0, no_answer_count: 0, returned_count: 0, threshold: 45, qualification_missing: false, duration_provisional: true } },
   { re: /^\/api\/manager\/\d+\/work-list$/, shape: { returns: [], retries: [], new_in_work: [] } },
   { re: /^\/api\/plans$/, shape: { working_days: 21, calls_norm: 0, leads_norm: 0 } },
   { re: /^\/api\/autopilot$/, shape: { autopilot: { enabled: false, paused: true, running: false, phase: 'idle', rounds: 0, batch: 250, pause_ms: 3000, lastError: '' }, dadata: { day: '', used_today: 0, daily_limit: 9000, left_today: 0, total_inn: 0, enriched: 0, not_found: 0, pending: 0, pending_by_priority: [], days_to_finish: 0, okved_codes: 0, okved_named: 0, with_lpr: 0, with_timezone: 0, ttl_active_days: 30, ttl_idle_days: 180, unavailable: [], stats: {} } } },
-  { re: /^\/api\/dadata-status$/, shape: { day: '', used_today: 0, daily_limit: 9000, left_today: 0, total_inn: 0, enriched: 0, not_found: 0, pending: 0, pending_by_priority: [], days_to_finish: 0, okved_codes: 0, okved_named: 0, with_lpr: 0, with_timezone: 0, unavailable: [], stats: {} } },
+  { re: /^\/api\/dadata-status$/, shape: { day: '', used_today: 0, daily_limit: 9000, left_today: 0, total_inn: 0, enriched: 0, not_found: 0, pending: 0, pending_by_priority: [], days_to_finish: 0, okved_codes: 0, okved_named: 0, with_lpr: 0, with_timezone: 0, ttl_active_days: 30, ttl_idle_days: 180, unavailable: [], stats: {} } },
   { re: /^\/api\/entity-links\/status$/, shape: { running: false, leads: { total: 0, with_base: 0, base_ambiguous: 0, without_base: 0, with_product: 0, with_actual_product: 0, product_field_unmatched: 0, products_synced: 0 }, deals: { total: 0, with_base: 0, base_own_segment: 0, base_via_lead: 0, base_via_inn: 0, base_ambiguous: 0, without_base: 0, with_product: 0, with_actual_product: 0, product_field_unmatched: 0, without_inn: 0 }, inn_suggestions: { pending: 0, applied: 0, dismissed: 0 }, notes: [] } },
   { re: /^\/api\/suggestions$/, shape: { created: { mappings: 0, bases: 0 }, mappings: [], base_products: [], decided: [], roles: [] } },
   { re: /^\/api\/mappings\/status$/, shape: { roles: [], gaps: [], provisional: [], heuristics_allowed: true } },
@@ -277,9 +268,6 @@ const OBJECT_SHAPES: Array<{ re: RegExp; shape: Record<string, any> }> = [
   { re: /^\/api\/auth\/me$/, shape: {} }
 ];
 
-// ============================================================
-// 6. JWT / HTML / SHIM
-// ============================================================
 function demoJwt(payload: Record<string, any>): string {
   const ascii = (o: any) => JSON.stringify(o).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
   const b64 = (s: string) => Buffer.from(s, 'utf-8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -359,9 +347,12 @@ function buildShim(payload: any): string {
     var rspan = span(rs, re);
     var today = new Date().toISOString().slice(0, 10);
     var rToday = endsToday(re, today) || endsToday(re, PROTO.today);
-    var important = ['onlyTm','entity','metric','manager_id','product_group','base_id','department_id',
-      'source_id','okved','cross_only','month','status','sort','role','year','product_id','days',
-      'maxDays','includeDirectors','category_id'];
+    var important = [
+      'onlyTm','entity','metric','manager_id','product_group','base_id','department_id',
+      'source_id','okved','cross_only','month','status','sort','role','year','product_id',
+      'days','maxDays','includeDirectors','category_id','prod_tm_mode','overdue_only',
+      'overdueDays','stage_semantic','search'
+    ];
     var best = null, bestScore = -1e9;
     for (var i = 0; i < list.length; i++) {
       var e = list[i], eq = e.q || {};
@@ -371,7 +362,7 @@ function buildShim(payload: any): string {
       for (var j = 0; j < important.length; j++) {
         var k = important[j], rv = reqQ[k] || '', ev = eq[k] || '';
         if (rv === ev) sc += (rv ? 90 : 16);
-        else sc -= (k === 'entity' || k === 'metric' || k === 'manager_id') ? 90 : 22;
+        else sc -= (k === 'entity' || k === 'metric' || k === 'manager_id' || k === 'department_id' || k === 'year') ? 90 : 22;
       }
       var extra = rk.filter(function(k) {
         return important.indexOf(k) === -1 &&
@@ -443,7 +434,7 @@ function buildShim(payload: any): string {
     if (/^\\/api\\/users\\/\\d+\\/info$/.test(p)) return Promise.resolve(json({
       qualification: PROTO.user.qualification || 'обычный',
       applied_qualification: PROTO.user.qualification || 'обычный',
-      threshold: PROTO.user.qualification === 'ведущий' ? 59 : 44, qualification_missing: false
+      threshold: PROTO.user.qualification === 'ведущий' ? 59 : 45, qualification_missing: false
     }));
 
     var sig2 = p + '?' + JSON.stringify(reqQ);
@@ -483,7 +474,7 @@ function buildShim(payload: any): string {
   window.addEventListener('unhandledrejection', function(e) { pushError('promise: ' + ((e.reason && e.reason.message) || e.reason)); });
 
   var badge, panel;
-  function esc(s) { return String(s).replace(/[&<>]/g, function(c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]; }); }
+  function esc(s) { return String(s).replace(/[&<>]/g, function(c) { return ({ '&': '&', '<': '<', '>': '>' })[c]; }); }
   function fill() {
     var rows = ERRORS.map(function(e) { return '<div class="r err">' + esc(e) + '</div>'; }).join('');
     rows += MISSES.slice(0, 250).map(function(m) {
@@ -540,9 +531,6 @@ function html(o: { title: string; css: string; js: string; shim: string }): stri
 `;
 }
 
-// ============================================================
-// 7. ОБЩИЕ СПРАВОЧНИКИ И КАЛЕНДАРЬ
-// ============================================================
 async function captureCommon(h: ReturnType<typeof harvester>, managerId?: number) {
   const now = new Date();
   const y = now.getFullYear();
@@ -572,6 +560,8 @@ async function captureCommon(h: ReturnType<typeof harvester>, managerId?: number
     h.capture('/api/entity-links/ambiguous?limit=100'),
     h.capture('/api/inn-suggestions?status=pending&limit=100'),
     h.capture('/api/datamart/status'),
+    h.capture('/api/plans-2027?year=2027'),
+    h.capture('/api/plans-2027?year=2026'),
     h.capture('/api/absences'),
     h.capture('/api/holidays'),
     h.capture(`/api/holidays?year=${y}`),
@@ -583,7 +573,10 @@ async function captureCommon(h: ReturnType<typeof harvester>, managerId?: number
     await Promise.all([
       h.capture(`/api/plans?month=${m}`),
       h.capture(`/api/calendar/working-days?month=${m}`),
-      h.capture(`/api/reports/monthly-payroll?month=${m}`)
+      h.capture(`/api/reports/monthly-payroll?month=${m}`),
+      h.capture(`/api/reports/monthly-payroll?month=${m}&onlyTm=true`),
+      h.capture(`/api/reports/monthly-payroll?month=${m}&department_id=TM_ALL`),
+      h.capture(`/api/reports/monthly-payroll?month=${m}&department_id=TM_ALL&onlyTm=true`)
     ]);
     if (managerId) {
       await Promise.all([
@@ -597,54 +590,82 @@ async function captureCommon(h: ReturnType<typeof harvester>, managerId?: number
 
 const ANALYTICS = [
   '/api/analytics/managers', '/api/analytics/bases', '/api/dashboard',
-  '/api/analytics/refusals', '/api/analytics/refusals/silent',
+  '/api/analytics/refusals', '/api/analytics/refusals/by-product', '/api/analytics/refusals/silent',
   '/api/analytics/products-and-calls', '/api/analytics/products',
   '/api/analytics/okved', '/api/analytics/teams-funnel',
   '/api/analytics/company-dimensions', '/api/analytics/conversions-funnel'
 ];
 
-// ============================================================
-// 8. РУКОВОДИТЕЛЬ
-// ============================================================
 async function harvestDirector(token: string) {
   console.log('\n📊 Съём для РУКОВОДИТЕЛЯ...');
   const h = harvester(token, 'директор');
   await captureCommon(h);
 
   const periods = allPeriods();
+  const keyPeriods = byKeys(periods, ['today', 'yesterday', 'week7', 'month30', 'calMonth', 'all']);
   let monthManagers: any[] = [];
   const now = new Date();
   const cm = monthBounds(ymd(now).slice(0, 7));
 
   for (const p of periods) {
-    for (const onlyTm of ['', 'true']) {
-      const extra = onlyTm ? { onlyTm } : {};
-      const q = qs(p, extra);
-      const qp = qsWithPrev(p, extra);
-      const res = await Promise.all([
-        ...ANALYTICS.map(route => h.capture(`${route}?${q}`)),
-        h.capture(`/api/analytics/director-bundle?${qp}`),
-        h.capture(`/api/analytics/director-bundle?${q}`)
-      ]);
-      if (p.s === cm.start && p.e === cm.end && !onlyTm && Array.isArray(res[0])) monthManagers = res[0];
+    for (const department_id of ['TM_ALL', '']) {
+      for (const onlyTm of ['true', '']) {
+        const extra: Record<string, any> = {};
+        if (department_id) extra.department_id = department_id;
+        if (onlyTm) extra.onlyTm = onlyTm;
+        const q = qs(p, extra);
+        const qp = qsWithPrev(p, extra);
+        const res = await Promise.all([
+          ...ANALYTICS.map(route => h.capture(`${route}?${q}`)),
+          h.capture(`/api/analytics/director-bundle?${qp}`),
+          h.capture(`/api/analytics/director-bundle?${q}`)
+        ]);
+        if (p.s === cm.start && p.e === cm.end && department_id === 'TM_ALL' && !onlyTm && Array.isArray(res[0])) {
+          monthManagers = res[0];
+        }
+      }
     }
+  }
+
+  for (const p of byKeys(periods, ['week7', 'month30', 'all'])) {
+    for (const prod_tm_mode of ['source', 'segment', 'both']) {
+      await h.capture(`/api/analytics/director-bundle?${qsWithPrev(p, { department_id: 'TM_ALL', onlyTm: 'true', prod_tm_mode })}`);
+    }
+  }
+
+  let transferredItems: any[] = [];
+  for (const p of keyPeriods) {
+    for (const department_id of ['TM_ALL', '']) {
+      const data = await h.capture(`/api/analytics/transferred-leads?${qs(p, { limit: 300, overdueDays: 3, department_id })}`);
+      if (p.key === 'month30' && department_id === 'TM_ALL' && Array.isArray(data?.items)) {
+        transferredItems = data.items;
+      }
+    }
+  }
+  for (const p of byKeys(periods, ['month30', 'all'])) {
+    await Promise.all([
+      h.capture(`/api/analytics/transferred-leads?${qs(p, { limit: 300, overdueDays: 3, department_id: 'TM_ALL', overdue_only: 'true' })}`),
+      h.capture(`/api/analytics/transferred-leads?${qs(p, { limit: 300, overdueDays: 3, department_id: 'TM_ALL', stage_semantic: 'P' })}`),
+      h.capture(`/api/analytics/transferred-leads?${qs(p, { limit: 300, overdueDays: 3, department_id: 'TM_ALL', stage_semantic: 'S' })}`),
+      h.capture(`/api/analytics/transferred-leads?${qs(p, { limit: 300, overdueDays: 3, department_id: 'TM_ALL', stage_semantic: 'F' })}`)
+    ]);
   }
 
   const bases = await h.capture('/api/bases');
   for (const b of (Array.isArray(bases) ? bases : []).slice(0, 10)) {
-    for (const p of [periods[0], periods[4], periods[6], periods[12]]) {
-      const q = qs(p, { base_id: b.id });
+    for (const p of byKeys(periods, ['today', 'week7', 'month30', 'all'])) {
+      const q = qs(p, { base_id: b.id, department_id: 'TM_ALL' });
       await Promise.all([
         h.capture(`/api/analytics/managers?${q}`),
         h.capture(`/api/dashboard?${q}`),
         h.capture(`/api/analytics/bases?${q}`),
-        h.capture(`/api/analytics/director-bundle?${qsWithPrev(p, { base_id: b.id })}`)
+        h.capture(`/api/analytics/director-bundle?${qsWithPrev(p, { base_id: b.id, department_id: 'TM_ALL', onlyTm: 'true' })}`)
       ]);
     }
   }
 
-  for (const m of monthManagers.slice(0, 8)) {
-    for (const p of [periods[0], periods[4], periods[6]]) {
+  for (const m of monthManagers.slice(0, 10)) {
+    for (const p of byKeys(periods, ['today', 'yesterday', 'week7', 'month30', 'calMonth'])) {
       const q = qs(p, { manager_id: m.manager_id });
       await Promise.all([
         h.capture(`/api/dashboard?${q}`),
@@ -657,21 +678,28 @@ async function harvestDirector(token: string) {
   }
 
   for (const metric of ['quality_leads', 'transfers', 'paid_deals', 'won_deals', 'cross_deals', 'all_deals']) {
-    for (const p of [periods[0], periods[2], periods[4], periods[6], periods[12]]) {
-      await h.capture(`/api/analytics/drilldown?${qs(p, { metric })}`);
-      await h.capture(`/api/analytics/drilldown?${qs(p, { metric, onlyTm: 'true' })}`);
+    for (const p of byKeys(periods, ['today', 'week7', 'month30', 'calMonth', 'all'])) {
+      await Promise.all([
+        h.capture(`/api/analytics/drilldown?${qs(p, { metric, department_id: 'TM_ALL', onlyTm: 'true' })}`),
+        h.capture(`/api/analytics/drilldown?${qs(p, { metric, department_id: 'TM_ALL' })}`),
+        h.capture(`/api/analytics/drilldown?${qs(p, { metric, onlyTm: 'true' })}`),
+        h.capture(`/api/analytics/drilldown?${qs(p, { metric })}`)
+      ]);
     }
   }
 
   for (const entity of ['deals', 'leads']) {
-    for (const days of [3, 7, 14, 30, 60, 90]) {
-      for (const sort of ['amount_desc', 'days_desc', 'days_asc']) {
-        for (const onlyTm of ['', 'true']) {
-          await h.capture(`/api/analytics/stuck?${qs({ s: '', e: '' }, { entity, days, maxDays: 180, sort, limit: 200, onlyTm })}`);
-          await h.capture(`/api/analytics/stuck?${qs({ s: '', e: '' }, { entity, days, limit: 1000, onlyTm })}`);
+    for (const days of [3, 7, 14, 30]) {
+      for (const department_id of ['TM_ALL', '']) {
+        for (const sort of ['amount_desc', 'days_desc', 'days_asc']) {
+          for (const onlyTm of ['true', '']) {
+            if (entity === 'leads' && (sort === 'amount_desc' || onlyTm === 'true')) continue;
+            await h.capture(`/api/analytics/stuck?${qs({ s: '', e: '' }, { entity, days, maxDays: 180, sort, limit: 200, department_id, onlyTm })}`);
+          }
         }
       }
     }
+    await h.capture(`/api/analytics/stuck?${qs({ s: '', e: '' }, { entity, days: 7, limit: 1000, department_id: 'TM_ALL', onlyTm: entity === 'deals' ? 'true' : '' })}`);
   }
 
   for (const sort of ['amount', 'leads', 'name', 'age', 'quality']) {
@@ -682,23 +710,32 @@ async function harvestDirector(token: string) {
   const companies = await h.capture('/api/companies?limit=50&offset=0');
   for (const c of (companies?.rows || []).slice(0, 20)) if (c.inn) await h.capture(`/api/companies/${c.inn}`);
 
-  const stuck = await h.capture('/api/analytics/stuck?entity=deals&days=7&limit=500');
-  for (const d of (Array.isArray(stuck) ? stuck : []).slice(0, 20)) await h.capture(`/api/deals/${d.id}/products`);
+  const stuck = await h.capture('/api/analytics/stuck?entity=deals&days=7&maxDays=180&sort=amount_desc&limit=200&department_id=TM_ALL&onlyTm=true');
+  const dealIds = new Set<number>();
+  for (const d of (Array.isArray(stuck) ? stuck : []).slice(0, 15)) if (d.id) dealIds.add(Number(d.id));
+  for (const t of transferredItems.slice(0, 15)) if (t.deal_id) dealIds.add(Number(t.deal_id));
+  for (const did of dealIds) await h.capture(`/api/deals/${did}/products`);
 
-  const refs = await h.capture(`/api/analytics/refusals?${qs(periods[4])}`);
+  const pMonth = periods.find(p => p.key === 'month30') || periods[0];
+  const pWeek = periods.find(p => p.key === 'week7') || periods[0];
+  const refs = await h.capture(`/api/analytics/refusals?${qs(pMonth, { department_id: 'TM_ALL' })}`);
   for (const r of (Array.isArray(refs) ? refs : []).slice(0, 10)) {
-    await h.capture(`/api/analytics/refusals/${r.id}/details?${qs(periods[4])}`);
-    await h.capture(`/api/analytics/refusals/${r.id}/details?${qs(periods[6])}`);
+    await Promise.all([
+      h.capture(`/api/analytics/refusals/${r.id}/details?${qs(pMonth, { department_id: 'TM_ALL' })}`),
+      h.capture(`/api/analytics/refusals/${r.id}/details?${qs(pWeek, { department_id: 'TM_ALL' })}`),
+      h.capture(`/api/analytics/refusals/${r.id}/details?${qs(pMonth)}`)
+    ]);
   }
 
-  const user = { id: 1, bitrix_id: 1, login: 'DIRECTOR', role: 'DIRECTOR', qualification: null, threshold: 44 };
+  const user = { id: 1, bitrix_id: 1, login: 'DIRECTOR', role: 'DIRECTOR', qualification: null, threshold: 45 };
   console.log(`   ✅ ${h.count()} ответов, роутов с ошибкой: ${h.failed.size}`);
-  return { role: 'DIRECTOR', user, token: demoJwt(user), today: ymd(now), generatedAt: new Date().toLocaleString('ru-RU'), byPath: h.byPath, failed: h.failed };
+  return {
+    role: 'DIRECTOR', user, token: demoJwt(user), portalUrl: PORTAL_URL,
+    today: ymd(now), generatedAt: new Date().toLocaleString('ru-RU'),
+    byPath: h.byPath, failed: h.failed
+  };
 }
 
-// ============================================================
-// 9. МЕНЕДЖЕР
-// ============================================================
 async function harvestManager(token: string) {
   console.log(`\n👤 Съём для МЕНЕДЖЕРА bitrix_id=${MANAGER_ID}...`);
   const h = harvester(token, 'менеджер');
@@ -715,7 +752,8 @@ async function harvestManager(token: string) {
     h.capture(`/api/manager/${mid}/remainder`),
     h.capture(`/api/manager/${mid}/work-list`),
     h.capture(`/api/absences?manager_id=${mid}`),
-    h.capture(`/api/analytics/managers?manager_id=${mid}`)
+    h.capture(`/api/analytics/managers?manager_id=${mid}`),
+    h.capture(`/api/analytics/managers?department_id=TM_ALL`)
   ]);
 
   const periods = allPeriods();
@@ -728,21 +766,28 @@ async function harvestManager(token: string) {
       h.capture(`/api/dashboard?${q}`),
       h.capture(`/api/analytics/bases?${q}`),
       h.capture(`/api/analytics/refusals?${q}`),
+      h.capture(`/api/analytics/refusals/by-product?${qs(p, { department_id: 'TM_ALL' })}`),
+      h.capture(`/api/analytics/managers?${qs(p, { department_id: 'TM_ALL' })}`),
       h.capture(`/api/analytics/managers?${q}`),
       h.capture(`/api/reports/manager?${q}`),
       h.capture(`/api/analytics/drilldown?${q}&metric=quality_leads`),
       h.capture(`/api/analytics/drilldown?${q}&metric=paid_deals`),
       h.capture(`/api/analytics/drilldown?${q}&metric=transfers`),
       h.capture(`/api/analytics/products-and-calls?${q}`),
+      h.capture(`/api/analytics/conversions-funnel?${qs(p, { department_id: 'TM_ALL', onlyTm: 'true' })}`),
       h.capture(`/api/analytics/conversions-funnel?${q}`)
     ]);
-    if (p.key === 'month30b' && Array.isArray(res[2])) monthRefs = res[2];
-    if (p.key === 'month30b' && Array.isArray(res[6])) monthPaid = res[6];
+    if (p.key === 'month30' && Array.isArray(res[2])) monthRefs = res[2];
+    if (p.key === 'month30' && Array.isArray(res[8])) monthPaid = res[8];
+  }
+
+  for (const p of byKeys(periods, ['today', 'yesterday', 'week7', 'month30', 'calMonth', 'all'])) {
+    await h.capture(`/api/analytics/transferred-leads?${qs(p, { limit: 300, overdueDays: 3, department_id: 'TM_ALL' })}`);
   }
 
   const bases = await h.capture('/api/bases');
   for (const b of (Array.isArray(bases) ? bases : []).slice(0, 14)) {
-    for (const p of [periods[0], periods[2], periods[4], periods[6]]) {
+    for (const p of byKeys(periods, ['today', 'week7', 'month30', 'calMonth'])) {
       const q = qs(p, { manager_id: mid, base_id: b.id });
       await Promise.all([
         h.capture(`/api/dashboard?${q}`),
@@ -751,35 +796,26 @@ async function harvestManager(token: string) {
     }
   }
 
+  const pMonth = periods.find(p => p.key === 'month30') || periods[0];
   for (const r of monthRefs.slice(0, 8)) {
-    await h.capture(`/api/analytics/refusals/${r.id}/details?${qs(periods[4], { manager_id: mid })}`);
+    await h.capture(`/api/analytics/refusals/${r.id}/details?${qs(pMonth, { manager_id: mid })}`);
   }
   for (const d of monthPaid.slice(0, 12)) if (d.b24_id) await h.capture(`/api/deals/${d.b24_id}/products`);
-
-  for (const entity of ['deals', 'leads']) {
-    for (const days of [3, 7, 14, 30]) {
-      for (const sort of ['amount_desc', 'days_desc', 'days_asc']) {
-        await h.capture(`/api/analytics/stuck?${qs({ s: '', e: '' }, { entity, days, maxDays: 180, sort, limit: 200, manager_id: mid })}`);
-        await h.capture(`/api/analytics/stuck?${qs({ s: '', e: '' }, { entity, days, limit: 1000, manager_id: mid })}`);
-      }
-    }
-  }
-  await h.capture('/api/companies?limit=50&offset=0');
-  await h.capture('/api/companies?limit=50&offset=0&sort=amount');
 
   const user = {
     id: found?.id || 2, bitrix_id: mid, login, role: 'MANAGER',
     department_id: found?.department_id ?? null,
     qualification: info?.qualification || found?.qualification || 'обычный',
-    threshold: info?.threshold || (found?.qualification === 'ведущий' ? 59 : 44)
+    threshold: info?.threshold || (found?.qualification === 'ведущий' ? 59 : 45)
   };
   console.log(`   ✅ ${h.count()} ответов, роутов с ошибкой: ${h.failed.size}`);
-  return { role: 'MANAGER', user, token: demoJwt(user), today: ymd(new Date()), generatedAt: new Date().toLocaleString('ru-RU'), byPath: h.byPath, failed: h.failed };
+  return {
+    role: 'MANAGER', user, token: demoJwt(user), portalUrl: PORTAL_URL,
+    today: ymd(new Date()), generatedAt: new Date().toLocaleString('ru-RU'),
+    byPath: h.byPath, failed: h.failed
+  };
 }
 
-// ============================================================
-// 10. MAIN
-// ============================================================
 async function main() {
   const dir = findFrontendDir();
   const token = await login();
@@ -803,10 +839,8 @@ async function main() {
   for (const [k, v] of director.failed) allFailed.set(k, v);
   for (const [k, v] of manager.failed) if (!allFailed.has(k)) allFailed.set(k, v);
   if (allFailed.size) {
-    console.log('\n⚠️  РОУТЫ, КОТОРЫЕ СЕРВЕР НЕ ОТДАЛ (их не будет и в прототипе):');
+    console.log('\n⚠️  РОУТЫ, КОТОРЫЕ СЕРВЕР НЕ ОТДАЛ:');
     for (const [route, why] of [...allFailed].sort()) console.log(`   ${route} — ${why}`);
-    console.log('\nЕсли среди них есть director-bundle / reports / conversions-funnel —');
-    console.log('значит их нет в бэкенде, и в живом приложении эти экраны тоже пустые.');
   }
 
   try {
@@ -821,8 +855,6 @@ async function main() {
       db.close();
     }
   } catch {}
-
-  console.log('\nКнопка PROTO внизу справа — ошибки рендера и запросы без снимка. «Копировать» → пришли мне.');
 }
 
 main().catch(e => { console.error('\n❌', e?.message || e); process.exit(1); });

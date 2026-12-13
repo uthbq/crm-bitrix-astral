@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { API } from '../api';
+import { shortenProductName } from '../productFormat';
 
 const props = defineProps<{
   userRole: string;
@@ -8,13 +9,10 @@ const props = defineProps<{
 }>();
 
 const canManage = computed(() => props.userRole === 'DIRECTOR' || props.userRole === 'HEAD_OF_DEPT');
+const isTmDept = (name: any) => /(^|[\s\-_(])(тм|tm|телемаркет)/i.test(String(name || ''));
 
-const toLocalYmd = (d: Date) => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-};
+const toLocalYmd = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const shiftLocalDays = (ymd: string, delta: number) => {
   const [y, m, d] = ymd.split('-').map(Number);
   return toLocalYmd(new Date(y, m - 1, d + delta));
@@ -35,6 +33,7 @@ const monthBounds = (ym: string) => {
 };
 const money = (v: any) => (Number(v) || 0).toLocaleString('ru-RU');
 const fmtPct = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${v}%`);
+const conv = (a: number, b: number) => (!b ? 0 : Math.round((a / b) * 100));
 
 async function safeJson(url: string): Promise<any | null> {
   try {
@@ -53,13 +52,13 @@ const departmentsList = ref<any[]>([]);
 const basesList = ref<any[]>([]);
 const sourcesList = ref<any[]>([]);
 
-// --- Вкладка 1: Отчёт для чата ---
 const dailyFilters = reactive({
   manager_id: '' as string | number,
   period: 'yesterday',
   customDate: yesterdayYmd(),
   customMonth: currentYm(),
-  source_id: ''
+  source_id: '',
+  onlyTmManagers: true
 });
 const dailyLoading = ref(false);
 const dailyError = ref('');
@@ -71,33 +70,40 @@ const textEdited = computed(() =>
   dailyReport.value && editableText.value !== dailyReport.value.formatted_text
 );
 
-// --- Вкладка 2: Воронка конверсий ---
+const dailyManagersSelect = computed(() => {
+  const list = managersList.value;
+  if (!dailyFilters.onlyTmManagers) return list;
+  const tm = list.filter(u => isTmDept(u.department_name));
+  return tm.length ? tm : list;
+});
+
 const funnelFilters = reactive({
   period: 'month',
   customDate: yesterdayYmd(),
   customMonth: currentYm(),
   base_id: '' as string | number,
-  department_id: '' as string | number,
+  department_id: 'TM_ALL' as string | number,
   source_id: '',
   onlyTm: true
 });
 const funnelLoading = ref(false);
 const funnelData = ref<any>({
   lpr_mapping_configured: false,
+  dumping_mapping_configured: false,
   interested_mapping_configured: false,
   totals: {},
   selected_rule: null,
   byBase: [],
   byManager: []
 });
+const funnelRefusalsByProduct = ref<any[]>([]);
 const funnelBaseSearch = ref('');
 const basePickerQuery = ref('');
 const showBasePicker = ref(false);
 
-// --- Вкладка 3: Месячный отчёт (зарплата) ---
 const payrollFilters = reactive({
   month: currentYm(),
-  department_id: '' as string | number,
+  department_id: 'TM_ALL' as string | number,
   source_id: '',
   onlyTm: true
 });
@@ -157,6 +163,24 @@ const filteredFunnelBases = computed(() => {
   return q ? rows.filter((b: any) => String(b.base_name || '').toLowerCase().includes(q)) : rows;
 });
 
+const visibleFunnelManagers = computed(() => {
+  const rows = funnelData.value?.byManager || [];
+  if (funnelFilters.department_id === 'TM_ALL') {
+    const tm = rows.filter((m: any) => isTmDept(m.department_name));
+    return tm.length ? tm : rows;
+  }
+  return rows;
+});
+
+const visiblePayrollRows = computed(() => {
+  const rows = payrollData.value?.rows || [];
+  if (payrollFilters.department_id === 'TM_ALL') {
+    const tm = rows.filter((r: any) => isTmDept(r.department_name));
+    return tm.length ? tm : rows;
+  }
+  return rows;
+});
+
 const selectedFunnelBaseName = computed(() => {
   if (!funnelFilters.base_id) return '';
   return mergedBases.value.find(b => String(b.id) === String(funnelFilters.base_id))?.name || `База #${funnelFilters.base_id}`;
@@ -182,7 +206,7 @@ const hideBasePicker = () => {
 };
 
 const payrollTotals = computed(() => {
-  const rows = payrollData.value?.rows || [];
+  const rows = visiblePayrollRows.value;
   return rows.reduce((acc: any, r: any) => {
     acc.outbound += r.outbound_calls || 0;
     acc.valid += r.valid_conversations || 0;
@@ -207,10 +231,14 @@ const loadDictionaries = async () => {
   if (Array.isArray(sources)) sourcesList.value = sources;
   if (Array.isArray(depts)) departmentsList.value = depts;
   if (Array.isArray(users)) {
-    const list = users.filter((u: any) => u.bitrix_id && !String(u.login || '').startsWith('system_bot_'));
+    const list = users
+      .filter((u: any) => u.bitrix_id && !String(u.login || '').startsWith('system_bot_'))
+      .sort((a: any, b: any) => Number(isTmDept(b.department_name)) - Number(isTmDept(a.department_name)) || String(a.login).localeCompare(String(b.login), 'ru'));
     managersList.value = list;
     if (!dailyFilters.manager_id && list.length) {
-      const preferred = list.find((u: any) => /ikonnikova|иконникова/i.test(u.login || '')) || list[0];
+      const preferred = list.find((u: any) => /ikonnikova|иконникова/i.test(u.login || ''))
+        || list.find((u: any) => isTmDept(u.department_name))
+        || list[0];
       dailyFilters.manager_id = preferred.bitrix_id;
     }
   }
@@ -280,9 +308,20 @@ const loadFunnel = async () => {
   if (funnelFilters.source_id) params.append('source_id', funnelFilters.source_id);
   if (funnelFilters.onlyTm) params.append('onlyTm', 'true');
 
+  const refParams = new URLSearchParams();
+  if (start) refParams.append('startDate', start);
+  if (end) refParams.append('endDate', end);
+  if (funnelFilters.base_id) refParams.append('base_id', String(funnelFilters.base_id));
+  if (funnelFilters.department_id) refParams.append('department_id', String(funnelFilters.department_id));
+  if (funnelFilters.source_id) refParams.append('source_id', funnelFilters.source_id);
+
   try {
-    const res = await fetch(`${API}/analytics/conversions-funnel?${params}`);
-    if (res.ok) funnelData.value = await res.json();
+    const [funnelRes, refByProd] = await Promise.all([
+      safeJson(`${API}/analytics/conversions-funnel?${params}`),
+      safeJson(`${API}/analytics/refusals/by-product?${refParams}`)
+    ]);
+    if (funnelRes) funnelData.value = funnelRes;
+    funnelRefusalsByProduct.value = Array.isArray(refByProd) ? refByProd : [];
   } catch (e) {
     console.error('Ошибка воронки конверсий:', e);
   } finally {
@@ -344,21 +383,25 @@ const download = (csv: string, filename: string) => {
 
 const exportFunnelCsv = () => {
   let csv = `Воронка конверсий;${funnelPeriodLabel.value}\n\n`;
-  csv += 'ПО БАЗАМ\nБаза;Осн. продукт;Наборы;Разговоры;Дозвон %;Передано/Разговоры %;Взято в работу;Кач. лиды;Взято->Кач %;Оплаты;Кач->Оплата (уник. лиды) %;Оплаты/Кач %;Без лида;Выручка\n';
+  csv += 'ПО БАЗАМ\nБаза;Осн. продукт;Наборы;Разговоры;Дозвон %;Передано/Разговоры %;Взято в работу (уник.);Кач. лиды;Демпинг (вне конв.);Взято->Кач %;Оплаты;Кач->Оплата (уник. лиды) %;Оплаты/Кач %;Без лида;Выручка\n';
   for (const b of filteredFunnelBases.value) {
     csv += [
-      b.base_name, b.main_product_name, b.outbound_calls, b.valid_conversations, b.conv_calls_to_talk ?? '',
-      b.conv_transfer_from_all_talks ?? '', b.taken_in_work, b.quality_leads, b.conv_work_to_quality ?? '',
+      b.base_name, shortenProductName(b.main_product_name), b.outbound_calls, b.valid_conversations, b.conv_calls_to_talk ?? '',
+      b.conv_transfer_from_all_talks ?? '', b.taken_in_work, b.quality_leads, b.dumping_count ?? 0, b.conv_work_to_quality ?? '',
       b.paid_deals, b.conv_quality_to_sale ?? '', b.conv_quality_to_deals ?? '', b.deals_without_lead, b.paid_amount
     ].map(csvCell).join(';') + '\n';
   }
-  csv += '\nПО МЕНЕДЖЕРАМ\nМенеджер;Отдел;Наборы;Разговоры;Дозвон %;Передано/Разговоры %;Взято в работу;Кач. лиды;Взято->Кач %;Оплаты;Кач->Оплата (уник. лиды) %;Оплаты/Кач %;Выручка\n';
-  for (const m of (funnelData.value?.byManager || [])) {
+  csv += '\nПО МЕНЕДЖЕРАМ\nМенеджер;Отдел;Наборы;Разговоры;Дозвон %;Передано/Разговоры %;Взято в работу;Кач. лиды;Демпинг (вне конв.);Взято->Кач %;Оплаты;Кач->Оплата (уник. лиды) %;Оплаты/Кач %;Выручка\n';
+  for (const m of visibleFunnelManagers.value) {
     csv += [
       m.manager_name, m.department_name, m.outbound_calls, m.valid_conversations, m.conv_calls_to_talk ?? '',
-      m.conv_transfer_from_all_talks ?? '', m.taken_in_work, m.quality_leads, m.conv_work_to_quality ?? '',
+      m.conv_transfer_from_all_talks ?? '', m.taken_in_work, m.quality_leads, m.dumping_count ?? 0, m.conv_work_to_quality ?? '',
       m.paid_deals, m.conv_quality_to_sale ?? '', m.conv_quality_to_deals ?? '', m.paid_amount
     ].map(csvCell).join(';') + '\n';
+  }
+  csv += '\nОТКАЗЫ ПО КОНКУРЕНТАМ ПО ПРОДУКТАМ\nПродукт;Контур;СБИС;Другие конкуренты;Прочие причины;Всего отказов\n';
+  for (const rp of funnelRefusalsByProduct.value) {
+    csv += [rp.product_group, rp.kontur || 0, rp.sbis || 0, rp.other_competitors || 0, rp.other_reasons || 0, rp.total_refusals || 0].map(csvCell).join(';') + '\n';
   }
   download(csv, `Воронка_конверсий_${funnelPeriodLabel.value}.csv`);
 };
@@ -366,7 +409,7 @@ const exportFunnelCsv = () => {
 const exportPayrollCsv = () => {
   let csv = `Месячный отчёт для расчёта зарплаты;${payrollData.value.month}\n\n`;
   csv += 'Сотрудник;Отдел;Квалификация;Порог;Активных дней;Раб. дней;Отсутствий;Наборы;Разговоры;% дозвона;План звонков;Вып. звонков %;Взято лидов;Передано (ед.);Кач. лиды (шт);План лидов;Вып. лидов %;Оплаты;Кросс;Выручка\n';
-  for (const r of (payrollData.value?.rows || [])) {
+  for (const r of visiblePayrollRows.value) {
     csv += [
       r.login, r.department_name, r.qualification, r.threshold, r.active_days, r.working_days, r.absences_days || 0,
       r.outbound_calls, r.valid_conversations, r.connection_rate, r.calls_norm, r.calls_plan_pct ?? '',
@@ -396,7 +439,7 @@ onMounted(async () => {
     <div class="rc-header">
       <div>
         <h2><i class="fas fa-file-lines"></i> Отчёты и воронка конверсий</h2>
-        <p>Редактируемый отчёт для Telegram, 5 формул конверсий по базам/менеджерам и месячная сводка для расчёта зарплаты</p>
+        <p>Редактируемый отчёт для Telegram, чистая воронка конверсий по уникальным компаниям, демпинг, отказы Контур/СБИС и месячная сводка ТМ</p>
       </div>
     </div>
 
@@ -418,11 +461,16 @@ onMounted(async () => {
           <label>Сотрудник</label>
           <select v-model="dailyFilters.manager_id" @change="loadDailyReport" class="rc-input">
             <option value="" disabled>Выберите сотрудника</option>
-            <option v-for="m in managersList" :key="m.bitrix_id" :value="m.bitrix_id">
+            <option v-for="m in dailyManagersSelect" :key="m.bitrix_id" :value="m.bitrix_id">
               {{ m.login }}<template v-if="m.department_name"> — {{ m.department_name }}</template>
             </option>
           </select>
         </div>
+
+        <label v-if="canManage" class="rc-tm-check" title="Скрыть сотрудников продаж и без отдела">
+          <input type="checkbox" v-model="dailyFilters.onlyTmManagers" />
+          <span>Только ТМ</span>
+        </label>
 
         <div class="rc-fg" style="max-width: 185px;">
           <label>Период</label>
@@ -530,21 +578,23 @@ onMounted(async () => {
             <div class="rc-card-head">
               <div>
                 <h3><i class="fas fa-table"></i> Расшифровка по базам</h3>
-                <span class="rc-sub">Контакты — уникальные компании; передачи — по продуктам (КЦР+МЧД = 2)</span>
+                <span class="rc-sub">Компаний — уникальные охваченные организации; демпинг считается в поговоривших и исключается из конверсии</span>
               </div>
               <div class="rc-mini-kpis">
                 <span class="mini-kpi">Наборы: <strong>{{ dailyReport.totals.outbound_calls }}</strong></span>
                 <span class="mini-kpi green">Разговоры: <strong>{{ dailyReport.totals.valid_conversations }}</strong></span>
                 <span class="mini-kpi blue">Передано: <strong>{{ dailyReport.totals.transferred }}</strong></span>
+                <span v-if="dailyReport.totals.dumping > 0" class="mini-kpi warn">Демпинг: <strong>{{ dailyReport.totals.dumping }}</strong></span>
               </div>
             </div>
             <div class="rc-scroll">
               <table class="rc-table">
                 <thead>
                   <tr>
-                    <th>База</th>
+                    <th class="sticky-col">База</th>
                     <th style="text-align: center;">Компаний</th>
                     <th style="text-align: center;">Поговорили</th>
+                    <th style="text-align: center;">Демпинг</th>
                     <th style="text-align: center;">Передано</th>
                     <th>Продукт</th>
                     <th style="text-align: center;">Перезвонить</th>
@@ -553,19 +603,23 @@ onMounted(async () => {
                 </thead>
                 <tbody>
                   <tr v-if="!dailyReport.bases?.length">
-                    <td colspan="7" class="rc-empty">За этот период активности по базам не найдено</td>
+                    <td colspan="8" class="rc-empty">За этот период активности по базам не найдено</td>
                   </tr>
                   <tr v-for="b in dailyReport.bases" :key="b.base_id">
-                    <td><strong>{{ b.base_name }}</strong></td>
+                    <td class="sticky-col"><strong>{{ b.base_name }}</strong></td>
                     <td style="text-align: center;">{{ b.contacts }}</td>
                     <td style="text-align: center; font-weight: bold; color: #16a085;">{{ b.talked }}</td>
+                    <td style="text-align: center;">
+                      <span v-if="b.dumping > 0" class="rc-badge warn" title="Вне конверсии">{{ b.dumping }}</span>
+                      <span v-else class="rc-muted">0</span>
+                    </td>
                     <td style="text-align: center; font-weight: bold; color: #4c6fff;">
                       {{ b.transferred }}
                       <span v-if="b.transferred > b.transferred_leads" class="rc-sub-inline" title="Мультипродукт (например, КЦР+МЧД = 2)">
                         ({{ b.transferred_leads }} л.)
                       </span>
                     </td>
-                    <td class="rc-muted">{{ b.products?.length ? b.products.join(' + ') : '—' }}</td>
+                    <td class="rc-muted">{{ b.products?.length ? b.products.map((x: any) => shortenProductName(x)).join(' + ') : '—' }}</td>
                     <td style="text-align: center; color: #d35400; font-weight: bold;">{{ b.callbacks > 0 ? `+${b.callbacks}` : '0' }}</td>
                     <td style="text-align: center;">
                       <span :class="['rc-badge', b.conversion_pct >= 50 ? 'ok' : (b.conversion_pct > 0 ? 'blue' : 'gray')]">
@@ -631,7 +685,8 @@ onMounted(async () => {
         <div v-if="canManage" class="rc-fg">
           <label>Отдел</label>
           <select v-model="funnelFilters.department_id" @change="loadFunnel" class="rc-input">
-            <option value="">Все отделы</option>
+            <option value="TM_ALL">★ Весь ТМ (Корп + Масс)</option>
+            <option value="">Все отделы (вкл. ОП)</option>
             <option v-for="d in departmentsList" :key="d.id" :value="d.id">{{ d.name }}</option>
           </select>
         </div>
@@ -664,40 +719,45 @@ onMounted(async () => {
             <div class="fs-stage">1. Дозвоны / Всего попыток</div>
             <div class="fs-pct teal">{{ fmtPct(funnelData.totals?.conv_calls_to_talk) }}</div>
             <div class="fs-abs">{{ funnelData.totals?.valid_conversations || 0 }} разг. / {{ funnelData.totals?.outbound_calls || 0 }} наборов</div>
-            <div class="fs-hint">Успешность дозвона (от 45 / 59 сек)</div>
+            <div class="fs-hint">Доля разговоров (≥ 45/59с) от попыток набора</div>
           </div>
 
-          <div class="fs-card">
-            <div class="fs-stage">2. Передано / Все разговоры</div>
-            <div class="fs-pct blue">{{ fmtPct(funnelData.totals?.conv_transfer_from_all_talks) }}</div>
-            <div class="fs-abs">{{ funnelData.totals?.quality_leads || 0 }} передано / {{ funnelData.totals?.valid_conversations || 0 }} разг.</div>
-            <div class="fs-hint">Передача от всех разговоров (ЛПР + не ЛПР)</div>
+          <div class="fs-card" style="border-left: 4px solid #4c6fff;">
+            <div class="fs-stage">2. Чистая конверсия (Кач. / Взято уник. компаний)</div>
+            <div class="fs-pct blue">{{ fmtPct(funnelData.totals?.conv_work_to_quality) }}</div>
+            <div class="fs-abs">{{ funnelData.totals?.quality_leads || 0 }} кач. / {{ funnelData.totals?.taken_in_work || 0 }} уник. компаний</div>
+            <div class="fs-hint">Итог касания с компанией (повторные наборы не раздувают знаменатель)</div>
           </div>
 
           <div class="fs-card" :class="{ pending: !funnelData.lpr_mapping_configured }">
             <div class="fs-stage">3. Передано / Поговорили с ЛПР</div>
             <div v-if="funnelData.lpr_mapping_configured" class="fs-pct purple">{{ fmtPct(funnelData.totals?.conv_transfer_from_lpr) }}</div>
-            <div v-else class="fs-pending-badge"><i class="fas fa-clock"></i> Ожидает поле ЛПР в Б24</div>
+            <div v-else class="fs-pending-badge"><i class="fas fa-clock"></i> Ожидает поля ЛПР в Б24</div>
             <div class="fs-abs">
               <template v-if="funnelData.lpr_mapping_configured">
-                {{ funnelData.totals?.quality_leads || 0 }} / {{ funnelData.totals?.lpr_talks || 0 }} контактов с ЛПР
+                {{ funnelData.totals?.quality_leads || 0 }} / {{ Math.max(0, (funnelData.totals?.lpr_talks || 0) - (funnelData.totals?.dumping_count || 0)) }} ЛПР без демпинга
               </template>
-              <template v-else>Заработает после настройки поля в «Соответствиях»</template>
+              <template v-else>Заработает после настройки «Дожим на ТМ ЛПРа» в «Соответствиях»</template>
             </div>
           </div>
 
-          <div class="fs-card" :class="{ pending: !funnelData.lpr_mapping_configured }">
-            <div class="fs-stage">4. Разговоры с ЛПР / Все разговоры</div>
-            <div v-if="funnelData.lpr_mapping_configured" class="fs-pct purple">{{ fmtPct(funnelData.totals?.conv_lpr_from_all_talks) }}</div>
-            <div v-else class="fs-pending-badge"><i class="fas fa-clock"></i> Ожидает поле ЛПР в Б24</div>
-            <div class="fs-abs">Умение выходить на принимающих решения</div>
+          <div class="fs-card" :class="{ pending: !funnelData.dumping_mapping_configured }" style="border-left: 4px solid #f59e0b;">
+            <div class="fs-stage">4. Демпинг среди ЛПР (вне конверсии)</div>
+            <div v-if="funnelData.dumping_mapping_configured" class="fs-pct amber">{{ funnelData.totals?.dumping_count || 0 }}</div>
+            <div v-else class="fs-pending-badge"><i class="fas fa-clock"></i> Ожидает поле «Демпинг» в Б24</div>
+            <div class="fs-abs">
+              <template v-if="funnelData.dumping_mapping_configured">
+                Доля от поговоривших с ЛПР: <strong>{{ funnelData.totals?.lpr_talks ? conv(funnelData.totals?.dumping_count || 0, funnelData.totals?.lpr_talks) + '%' : '—' }}</strong>
+              </template>
+              <template v-else>Учитывается в ЛПР, но исключается из знаменателя конверсии</template>
+            </div>
           </div>
 
-          <div class="fs-card" :class="{ pending: !funnelData.interested_mapping_configured }">
-            <div class="fs-stage">5. Заинтересованные ЛПР / ЛПР</div>
-            <div v-if="funnelData.interested_mapping_configured" class="fs-pct purple">{{ fmtPct(funnelData.totals?.conv_interested_from_lpr) }}</div>
-            <div v-else class="fs-pending-badge"><i class="fas fa-clock"></i> Ожидает поле в Б24</div>
-            <div class="fs-abs">Интерес аудитории к предложению</div>
+          <div class="fs-card">
+            <div class="fs-stage">5. Передано / Все разговоры</div>
+            <div class="fs-pct blue">{{ fmtPct(funnelData.totals?.conv_transfer_from_all_talks) }}</div>
+            <div class="fs-abs">{{ funnelData.totals?.quality_leads || 0 }} передано / {{ funnelData.totals?.valid_conversations || 0 }} разг.</div>
+            <div class="fs-hint">Передача от всех разговоров (ЛПР + не ЛПР)</div>
           </div>
 
           <div class="fs-card" style="border-left: 4px solid #0fa968;">
@@ -724,22 +784,22 @@ onMounted(async () => {
           <div class="rc-card-head">
             <div>
               <h3><i class="fas fa-folder-tree"></i> Конверсии по базам (сегментам) — {{ funnelPeriodLabel }}</h3>
-              <span class="rc-sub">Клик по строке базы отфильтрует таблицу менеджеров ниже по этой базе</span>
+              <span class="rc-sub">Колонка базы закреплена слева · Клик по строке отфильтрует менеджеров ниже по этой базе</span>
             </div>
             <input v-model="funnelBaseSearch" placeholder="Фильтр по названию базы…" class="rc-input" style="max-width: 260px;" />
           </div>
-          <div class="rc-scroll rc-scroll-360">
+          <div class="rc-scroll rc-scroll-420">
             <table class="rc-table rc-clickable">
               <thead>
                 <tr>
-                  <th>База (сегмент)</th>
+                  <th class="sticky-col">База (сегмент)</th>
                   <th>Осн. продукт</th>
+                  <th style="text-align: right;">Взято уник.</th>
+                  <th style="text-align: right;">Кач. лиды</th>
+                  <th style="text-align: center;">Чистая конв. %</th>
                   <th style="text-align: right;">Наборы</th>
                   <th style="text-align: right;">Разг.</th>
                   <th style="text-align: center;">Дозвон %</th>
-                  <th style="text-align: right;">Кач. лиды</th>
-                  <th style="text-align: center;">Передано/Разг. %</th>
-                  <th style="text-align: center;">В работе→Кач %</th>
                   <th style="text-align: right;">Оплаты</th>
                   <th style="text-align: center;">Кач→Оплата %</th>
                   <th style="text-align: right;">Выручка</th>
@@ -750,17 +810,18 @@ onMounted(async () => {
                 <tr v-for="b in filteredFunnelBases" :key="b.base_id"
                     :class="{ selected: String(funnelFilters.base_id) === String(b.base_id) }"
                     @click="toggleBaseInFunnel(b)">
-                  <td>
+                  <td class="sticky-col">
                     <strong>{{ b.base_name }}</strong>
                     <span v-if="b.has_custom_rule" class="rc-badge purple" style="margin-left: 6px;">правило</span>
+                    <span v-if="b.dumping_count > 0" class="rc-badge warn" style="margin-left: 5px;" title="Демпинг (вне конверсии)">демп: {{ b.dumping_count }}</span>
                   </td>
-                  <td class="rc-muted">{{ b.main_product_name }}</td>
+                  <td class="rc-muted rc-prod-col" :title="b.main_product_name">{{ shortenProductName(b.main_product_name) }}</td>
+                  <td style="text-align: right;">{{ b.taken_in_work }}</td>
+                  <td style="text-align: right; font-weight: bold; color: #4c6fff;">{{ b.quality_leads }}</td>
+                  <td style="text-align: center;"><span class="rc-badge blue">{{ fmtPct(b.conv_work_to_quality) }}</span></td>
                   <td style="text-align: right;">{{ b.outbound_calls }}</td>
                   <td style="text-align: right;">{{ b.valid_conversations }}</td>
                   <td style="text-align: center;"><span class="rc-badge teal">{{ fmtPct(b.conv_calls_to_talk) }}</span></td>
-                  <td style="text-align: right; font-weight: bold; color: #4c6fff;">{{ b.quality_leads }}</td>
-                  <td style="text-align: center;"><span class="rc-badge blue">{{ fmtPct(b.conv_transfer_from_all_talks) }}</span></td>
-                  <td style="text-align: center;"><span class="rc-badge gray">{{ fmtPct(b.conv_work_to_quality) }}</span></td>
                   <td style="text-align: right; font-weight: bold; color: #0fa968;">
                     {{ b.paid_deals }}
                     <span v-if="b.deals_without_lead > 0" class="rc-mini-tag" title="Создано продажами без лида">+{{ b.deals_without_lead }}</span>
@@ -781,11 +842,50 @@ onMounted(async () => {
           </div>
         </div>
 
+        <div class="rc-card" style="border-left: 4px solid #e5484d;">
+          <div class="rc-card-head">
+            <div>
+              <h3><i class="fas fa-shield-halved" style="color: #e5484d;"></i> Отказы по конкурентам (Контур / СБИС / Другие)</h3>
+              <span class="rc-sub">Разбивка отказов по продуктам за выбранный период и базу</span>
+            </div>
+          </div>
+          <div class="rc-scroll rc-scroll-320">
+            <table class="rc-table">
+              <thead>
+                <tr>
+                  <th class="sticky-col">Продукт</th>
+                  <th style="text-align: right;">Контур</th>
+                  <th style="text-align: right;">СБИС</th>
+                  <th style="text-align: right;">Другие конкуренты</th>
+                  <th style="text-align: center;">Доля конкурентов</th>
+                  <th style="text-align: right;">Прочие отказы</th>
+                  <th style="text-align: right;">Всего отказов</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="!funnelRefusalsByProduct.length"><td colspan="7" class="rc-empty">Нет отказов по выбранным фильтрам</td></tr>
+                <tr v-for="rp in funnelRefusalsByProduct" :key="rp.product_group">
+                  <td class="sticky-col"><strong>{{ rp.product_group }}</strong></td>
+                  <td style="text-align: right; font-weight: bold; color: #e5484d;">{{ rp.kontur || 0 }}</td>
+                  <td style="text-align: right; font-weight: bold; color: #d35400;">{{ rp.sbis || 0 }}</td>
+                  <td style="text-align: right; font-weight: bold; color: #7d3c98;">{{ rp.other_competitors || 0 }}</td>
+                  <td style="text-align: center;">
+                    <span class="rc-badge warn">{{ conv((rp.kontur || 0) + (rp.sbis || 0) + (rp.other_competitors || 0), rp.total_refusals) }}%</span>
+                  </td>
+                  <td style="text-align: right;" class="rc-muted">{{ rp.other_reasons || 0 }}</td>
+                  <td style="text-align: right; font-weight: bold;">{{ rp.total_refusals || 0 }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="rc-card">
           <div class="rc-card-head">
             <div>
               <h3>
                 <i class="fas fa-users"></i> Разбивка по менеджерам
+                <span v-if="funnelFilters.department_id === 'TM_ALL'" class="rc-badge ok" style="margin-left: 8px;">Весь ТМ (Корп + Масс)</span>
                 <span v-if="selectedFunnelBaseName" class="rc-badge purple" style="margin-left: 8px;">База: {{ selectedFunnelBaseName }}</span>
               </h3>
             </div>
@@ -793,34 +893,37 @@ onMounted(async () => {
               Сбросить фильтр базы
             </button>
           </div>
-          <div class="rc-scroll">
+          <div class="rc-scroll rc-scroll-420">
             <table class="rc-table">
               <thead>
                 <tr>
-                  <th>Менеджер</th>
+                  <th class="sticky-col">Менеджер</th>
                   <th>Отдел</th>
+                  <th style="text-align: right;">Взято уник.</th>
+                  <th style="text-align: right;">Кач. лиды</th>
+                  <th style="text-align: center;">Чистая конв. %</th>
                   <th style="text-align: right;">Наборы</th>
                   <th style="text-align: right;">Разг.</th>
                   <th style="text-align: center;">Дозвон %</th>
-                  <th style="text-align: right;">Кач. лиды</th>
-                  <th style="text-align: center;">Передано/Разг. %</th>
-                  <th style="text-align: center;">В работе→Кач %</th>
                   <th style="text-align: right;">Оплаты</th>
                   <th style="text-align: center;">Кач→Оплата %</th>
                   <th style="text-align: right;">Выручка</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-if="!funnelData.byManager?.length"><td colspan="11" class="rc-empty">Нет данных по менеджерам</td></tr>
-                <tr v-for="m in funnelData.byManager" :key="m.manager_id">
-                  <td><strong>{{ m.manager_name }}</strong></td>
+                <tr v-if="!visibleFunnelManagers.length"><td colspan="11" class="rc-empty">Нет данных по менеджерам</td></tr>
+                <tr v-for="m in visibleFunnelManagers" :key="m.manager_id">
+                  <td class="sticky-col">
+                    <strong>{{ m.manager_name }}</strong>
+                    <span v-if="m.dumping_count > 0" class="rc-badge warn" style="margin-left: 5px;" title="Демпинг (вне конверсии)">демп: {{ m.dumping_count }}</span>
+                  </td>
                   <td><span class="rc-badge gray">{{ m.department_name }}</span></td>
+                  <td style="text-align: right;">{{ m.taken_in_work }}</td>
+                  <td style="text-align: right; font-weight: bold; color: #4c6fff;">{{ m.quality_leads }}</td>
+                  <td style="text-align: center;"><span class="rc-badge blue">{{ fmtPct(m.conv_work_to_quality) }}</span></td>
                   <td style="text-align: right;">{{ m.outbound_calls }}</td>
                   <td style="text-align: right;">{{ m.valid_conversations }}</td>
                   <td style="text-align: center;"><span class="rc-badge teal">{{ fmtPct(m.conv_calls_to_talk) }}</span></td>
-                  <td style="text-align: right; font-weight: bold; color: #4c6fff;">{{ m.quality_leads }}</td>
-                  <td style="text-align: center;"><span class="rc-badge blue">{{ fmtPct(m.conv_transfer_from_all_talks) }}</span></td>
-                  <td style="text-align: center;"><span class="rc-badge gray">{{ fmtPct(m.conv_work_to_quality) }}</span></td>
                   <td style="text-align: right; font-weight: bold; color: #0fa968;">{{ m.paid_deals }}</td>
                   <td style="text-align: center;">
                     <span class="rc-badge ok" :title="`По уникальным лидам: ${fmtPct(m.conv_quality_to_sale)}; все оплаты/кач.: ${fmtPct(m.conv_quality_to_deals)}`">
@@ -854,7 +957,8 @@ onMounted(async () => {
         <div v-if="canManage" class="rc-fg">
           <label>Отдел</label>
           <select v-model="payrollFilters.department_id" @change="loadPayroll" class="rc-input">
-            <option value="">Все отделы</option>
+            <option value="TM_ALL">★ Весь ТМ (Корп + Масс)</option>
+            <option value="">Все отделы (вкл. ОП)</option>
             <option v-for="d in departmentsList" :key="d.id" :value="d.id">{{ d.name }}</option>
           </select>
         </div>
@@ -875,7 +979,7 @@ onMounted(async () => {
           <span>Оплаты только ТМ</span>
         </label>
 
-        <button @click="exportPayrollCsv" class="rc-btn-export" :disabled="payrollLoading || !payrollData.rows?.length">
+        <button @click="exportPayrollCsv" class="rc-btn-export" :disabled="payrollLoading || !visiblePayrollRows.length">
           <i class="fas fa-file-export"></i> Выгрузить в CSV
         </button>
       </div>
@@ -885,7 +989,7 @@ onMounted(async () => {
         <div class="rc-card-head">
           <div>
             <h3><i class="fas fa-wallet"></i> Сводка за {{ payrollData.month }}</h3>
-            <span class="rc-sub">Период: {{ formatYmdRu(payrollData.startDate) }} — {{ formatYmdRu(payrollData.endDate) }} · Сотрудников: {{ payrollData.rows?.length || 0 }} · Передачи учитывают мультипродукт (КЦР+МЧД = 2)</span>
+            <span class="rc-sub">Период: {{ formatYmdRu(payrollData.startDate) }} — {{ formatYmdRu(payrollData.endDate) }} · Сотрудников: {{ visiblePayrollRows.length }} · Передачи учитывают мультипродукт (КЦР+МЧД = 2)</span>
           </div>
           <div class="rc-mini-kpis">
             <span class="mini-kpi">Разговоры: <strong>{{ money(payrollTotals.valid) }}</strong></span>
@@ -894,11 +998,11 @@ onMounted(async () => {
           </div>
         </div>
 
-        <div class="rc-scroll">
+        <div class="rc-scroll rc-scroll-460">
           <table class="rc-table">
             <thead>
               <tr>
-                <th>Сотрудник</th>
+                <th class="sticky-col">Сотрудник</th>
                 <th>Отдел</th>
                 <th>Квалиф.</th>
                 <th style="text-align: center;">Раб. дней</th>
@@ -913,9 +1017,9 @@ onMounted(async () => {
               </tr>
             </thead>
             <tbody>
-              <tr v-if="!payrollData.rows?.length"><td colspan="12" class="rc-empty">За выбранный месяц нет данных</td></tr>
-              <tr v-for="r in payrollData.rows" :key="r.manager_id">
-                <td><strong>{{ r.login }}</strong></td>
+              <tr v-if="!visiblePayrollRows.length"><td colspan="12" class="rc-empty">За выбранный месяц нет данных</td></tr>
+              <tr v-for="r in visiblePayrollRows" :key="r.manager_id">
+                <td class="sticky-col"><strong>{{ r.login }}</strong></td>
                 <td><span class="rc-badge gray">{{ r.department_name }}</span></td>
                 <td>
                   <span :class="['rc-badge', r.qualification === 'ведущий' ? 'purple' : (r.qualification === 'обычный' ? 'blue' : 'warn')]">
@@ -998,7 +1102,7 @@ onMounted(async () => {
 .rc-btn-export:disabled { background: #b9c0cc; cursor: not-allowed; }
 .rc-card { background: var(--surface, #fff); border: 1px solid var(--border, #e4e9f2); border-radius: 14px; padding: 20px; box-shadow: var(--shadow-card, 0 4px 24px rgba(24,35,56,.06)); min-width: 300px; }
 .rc-card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
-.rc-card-head h3 { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 16px; color: var(--text, #182338); }
+.rc-card-head h3 { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 16px; color: var(--text, #182338); flex-wrap: wrap; }
 .rc-card-head h3 i { color: var(--accent, #4c6fff); }
 .rc-sub { font-size: 12px; color: var(--text-muted, #68758c); display: block; margin-top: 3px; }
 .rc-split { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; }
@@ -1024,6 +1128,7 @@ onMounted(async () => {
 .mini-kpi { font-size: 12px; padding: 5px 10px; border-radius: 8px; background: #f4f6fb; color: var(--text, #182338); }
 .mini-kpi.green { background: #e7f7ef; color: #0d7a4d; }
 .mini-kpi.blue { background: #eef2ff; color: #3a59e8; }
+.mini-kpi.warn { background: #fff4e5; color: #c05621; }
 .rc-conv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
 .fs-card { background: var(--surface, #fff); border: 1px solid var(--border, #e4e9f2); border-radius: 14px; padding: 16px 18px; box-shadow: var(--shadow-card, 0 4px 24px rgba(24,35,56,.06)); display: flex; flex-direction: column; gap: 5px; }
 .fs-card.pending { background: #fcfcfe; border-style: dashed; border-color: #d5dbe8; }
@@ -1032,19 +1137,27 @@ onMounted(async () => {
 .fs-pct.teal { color: #16a085; }
 .fs-pct.blue { color: var(--accent, #4c6fff); }
 .fs-pct.purple { color: #7d3c98; }
+.fs-pct.amber { color: #d97706; }
 .fs-pct.green { color: var(--success, #0fa968); }
 .fs-pending-badge { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 5px 10px; border-radius: 8px; background: #fff8ec; border: 1px solid #f7dcae; color: #c05621; font-size: 12px; font-weight: 700; margin: 4px 0; }
 .fs-abs { font-size: 12px; color: var(--text, #182338); }
 .fs-hint { font-size: 11px; color: var(--text-muted, #68758c); }
 .rc-rule-banner { background: #f4ecf7; border: 1px solid #d7bde2; color: #6c3483; padding: 11px 16px; border-radius: 10px; font-size: 13px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
 .rc-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.rc-scroll-360 { max-height: 360px; overflow-y: auto; }
-.rc-table { width: 100%; border-collapse: collapse; min-width: 720px; }
+.rc-scroll-320 { max-height: 320px; overflow: auto; }
+.rc-scroll-420 { max-height: 420px; overflow: auto; }
+.rc-scroll-460 { max-height: 460px; overflow: auto; }
+.rc-table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 720px; }
 .rc-table th, .rc-table td { padding: 10px 12px; border-bottom: 1px solid #eef1f6; text-align: left; font-size: 13px; white-space: nowrap; color: var(--text, #182338); }
-.rc-table th { background: #f6f8fc; color: var(--text-muted, #68758c); font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; position: sticky; top: 0; z-index: 2; }
+.rc-table th { background: #f6f8fc; color: var(--text-muted, #68758c); font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; position: sticky; top: 0; z-index: 3; }
+.rc-table th.sticky-col { position: sticky; left: 0; z-index: 5; background: #f6f8fc; box-shadow: 2px 0 6px -2px rgba(0, 0, 0, 0.1); }
+.rc-table td.sticky-col { position: sticky; left: 0; z-index: 2; background: #ffffff; box-shadow: 2px 0 6px -2px rgba(0, 0, 0, 0.08); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .rc-clickable tbody tr { cursor: pointer; transition: background .15s; }
-.rc-clickable tbody tr:hover { background: #f4f7ff; }
-.rc-clickable tbody tr.selected { background: #e8eeff; }
+.rc-clickable tbody tr:hover, .rc-clickable tbody tr:hover td.sticky-col { background: #f4f7ff; }
+.rc-clickable tbody tr.selected, .rc-clickable tbody tr.selected td.sticky-col { background: #e8eeff; }
+.rc-prod-col { max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
+
 .rc-badge { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; }
 .rc-badge.ok { background: #e7f7ef; color: #0d7a4d; }
 .rc-badge.blue { background: #eef2ff; color: #3a59e8; }

@@ -4,9 +4,11 @@ import { localDate, localToday, THRESHOLDS } from './config';
 import { scopeWhere, scopeAllowsManager, requireRole } from './auth';
 import {
   importStatusSql, paymentStageSql, tmSourceSql, tmDealSql, logAudit,
-  callbackStatusCodes, talkedStatusCodes, interestedLprStatusCodes, transferStatusCodes,
-  isLeadRoleConfigured
+  callbackStatusCodes, talkedStatusCodes, dumpingStatusCodes,
+  interestedLprStatusCodes, transferStatusCodes, isLeadRoleConfigured
 } from './mappings';
+import { normalizeProductGroup } from './datamart';
+import { pushDepartmentFilter, EXACT_DEAL_BASE } from './analytics-shared';
 
 const DEFAULT_DAILY_CALLS_ORDINARY = 50;
 const DEFAULT_DAILY_CALLS_LEADING = 30;
@@ -25,6 +27,7 @@ function ensureReportsSchema(): void {
     if (!leadCols.has('is_lpr_talked')) db.exec('ALTER TABLE leads ADD COLUMN is_lpr_talked INTEGER DEFAULT 0');
     if (!leadCols.has('is_lpr_interested')) db.exec('ALTER TABLE leads ADD COLUMN is_lpr_interested INTEGER DEFAULT 0');
     if (!leadCols.has('is_callback')) db.exec('ALTER TABLE leads ADD COLUMN is_callback INTEGER DEFAULT 0');
+    if (!leadCols.has('is_dumping')) db.exec('ALTER TABLE leads ADD COLUMN is_dumping INTEGER DEFAULT 0');
 
     db.exec(`
       CREATE TABLE IF NOT EXISTS company_holidays (
@@ -170,32 +173,61 @@ function formatShortName(fullName: string | null, login: string): string {
   return login;
 }
 
-function extractProductNames(rawTariffs: any, productField: any, dealProducts: any, mainProductName: any): string[] {
+function extractProductNames(
+  rawTariffs: any,
+  productField: any,
+  leadProductName: any,
+  leadProductGroup: any,
+  dealProducts: any,
+  mainProductName: any
+): string[] {
   const out = new Set<string>();
-  const addTokens = (raw: string) => {
-    for (const part of raw.split(/[,;|+]/)) {
-      const t = part.trim();
-      if (t && !/^\d+$/.test(t)) out.add(t);
-    }
+  const addClean = (rawGrp: any, rawNm: any) => {
+    const g = String(rawGrp ?? '').trim();
+    const n = String(rawNm ?? '').trim();
+    if (!g && !n) return;
+    if (/^\d+$/.test(g) && /^\d+$/.test(n)) return;
+    const short = normalizeProductGroup(g, n);
+    if (short && short !== 'Без продукта') out.add(short);
   };
 
-  if (productField) addTokens(String(productField));
-  if (!out.size && rawTariffs) {
+  if (rawTariffs) {
     try {
       const arr = JSON.parse(rawTariffs);
       if (Array.isArray(arr)) {
         for (const item of arr) {
-          const name = String(item || '').split(':')[0].trim();
-          if (name) addTokens(name);
+          const s = String(item || '').trim();
+          if (!s) continue;
+          const idx = s.indexOf(':');
+          if (idx > 0) addClean(s.slice(0, idx), s.slice(idx + 1));
+          else if (!/^\d+$/.test(s)) addClean('', s);
         }
       }
     } catch {}
   }
-  if (!out.size && dealProducts) addTokens(String(dealProducts));
-  if (!out.size && mainProductName) {
-    const t = String(mainProductName).trim();
-    if (t) out.add(t);
+
+  if (!out.size && productField) {
+    for (const part of String(productField).split(/[,;|+]/)) {
+      const t = part.trim();
+      if (t && !/^\d+$/.test(t)) addClean('', t);
+    }
   }
+
+  if (!out.size && (leadProductName || leadProductGroup)) {
+    addClean(leadProductGroup, leadProductName);
+  }
+
+  if (!out.size && dealProducts) {
+    for (const part of String(dealProducts).split(/[,;|+]/)) {
+      const t = part.trim();
+      if (t && !/^\d+$/.test(t)) addClean('', t);
+    }
+  }
+
+  if (!out.size && mainProductName) {
+    addClean('', mainProductName);
+  }
+
   return [...out];
 }
 
@@ -205,7 +237,7 @@ function fetchDealProductsByLeadIds(leadIds: number[]): Map<number, string> {
     const chunk = leadIds.slice(i, i + 500);
     const ph = chunk.map(() => '?').join(',');
     for (const r of db.prepare(`
-      SELECT d.lead_id, GROUP_CONCAT(DISTINCT dp.product_name) as products
+      SELECT d.lead_id, GROUP_CONCAT(DISTINCT COALESCE(NULLIF(dp.product_group, ''), dp.product_name)) as products
       FROM deals d
       JOIN deal_products dp ON dp.bitrix_deal_id = d.bitrix_deal_id
       WHERE d.lead_id IN (${ph})
@@ -258,7 +290,9 @@ function getManagerMeta(bitrixId: number) {
 function countTransferredUnits(managerId: number, startDate: string, endDate: string): { leads: number; units: number } {
   const trCodes = transferStatusCodes();
   const trPh = trCodes.map(() => '?').join(',');
-  const leadMap = new Map<number, { tariffs: any; productField: any; mainProduct: any }>();
+  const leadMap = new Map<number, {
+    tariffs: any; productField: any; leadProdName: any; leadProdGroup: any; mainProduct: any;
+  }>();
 
   const shW = ["sh.entity = 'lead'", `sh.to_stage_id IN (${trPh})`];
   const shP: any[] = [...trCodes];
@@ -267,9 +301,12 @@ function countTransferredUnits(managerId: number, startDate: string, endDate: st
   shP.push(managerId, managerId);
 
   for (const r of db.prepare(`
-    SELECT DISTINCT sh.entity_id as lead_id, l.product_tariffs, l.product_field, p.name as main_product_name
+    SELECT DISTINCT sh.entity_id as lead_id, l.product_tariffs, l.product_field,
+      pl.name as lead_prod_name, pl.product_group as lead_prod_group,
+      p.name as main_product_name
     FROM stage_history sh
     LEFT JOIN leads l ON l.bitrix_lead_id = sh.entity_id
+    LEFT JOIN products pl ON pl.id = l.product_id
     LEFT JOIN bases b ON b.id = l.base_id
     LEFT JOIN products p ON p.id = b.main_product_id
     WHERE ${shW.join(' AND ')}
@@ -277,6 +314,8 @@ function countTransferredUnits(managerId: number, startDate: string, endDate: st
     leadMap.set(Number(r.lead_id), {
       tariffs: r.product_tariffs,
       productField: r.product_field,
+      leadProdName: r.lead_prod_name,
+      leadProdGroup: r.lead_prod_group,
       mainProduct: r.main_product_name
     });
   }
@@ -286,8 +325,11 @@ function countTransferredUnits(managerId: number, startDate: string, endDate: st
     const lp: any[] = [managerId];
     pushLocalDateRange(lw, lp, 'COALESCE(l.status_changed_at, l.created_at)', startDate, endDate);
     for (const r of db.prepare(`
-      SELECT l.bitrix_lead_id as lead_id, l.product_tariffs, l.product_field, p.name as main_product_name
+      SELECT l.bitrix_lead_id as lead_id, l.product_tariffs, l.product_field,
+        pl.name as lead_prod_name, pl.product_group as lead_prod_group,
+        p.name as main_product_name
       FROM leads l
+      LEFT JOIN products pl ON pl.id = l.product_id
       LEFT JOIN bases b ON b.id = l.base_id
       LEFT JOIN products p ON p.id = b.main_product_id
       WHERE ${lw.join(' AND ')}
@@ -295,6 +337,8 @@ function countTransferredUnits(managerId: number, startDate: string, endDate: st
       leadMap.set(Number(r.lead_id), {
         tariffs: r.product_tariffs,
         productField: r.product_field,
+        leadProdName: r.lead_prod_name,
+        leadProdGroup: r.lead_prod_group,
         mainProduct: r.main_product_name
       });
     }
@@ -305,7 +349,10 @@ function countTransferredUnits(managerId: number, startDate: string, endDate: st
   const dealProdMap = fetchDealProductsByLeadIds([...leadMap.keys()]);
   let units = 0;
   for (const [lid, meta] of leadMap.entries()) {
-    const prods = extractProductNames(meta.tariffs, meta.productField, dealProdMap.get(lid), meta.mainProduct);
+    const prods = extractProductNames(
+      meta.tariffs, meta.productField, meta.leadProdName, meta.leadProdGroup,
+      dealProdMap.get(lid), meta.mainProduct
+    );
     units += Math.max(1, prods.length);
   }
   return { leads: leadMap.size, units };
@@ -344,6 +391,15 @@ function calcWeeklyPlans(managerId: number, refDate: string, mgr: ReturnType<typ
   const tr = countTransferredUnits(managerId, wb.start, wb.end);
   const validCalls = cRow?.valid_calls || 0;
 
+  const xw = ['d.is_cross_sale = 1', 'COALESCE(d.tm_manager_id, l.manager_id, d.manager_id) = ?'];
+  const xp: any[] = [managerId];
+  pushLocalDateRange(xw, xp, 'COALESCE(d.stage_changed_at, d.created_at)', wb.start, wb.end);
+  const crossRow = db.prepare(`
+    SELECT COUNT(d.id) as cnt
+    FROM deals d LEFT JOIN leads l ON d.lead_id = l.bitrix_lead_id
+    WHERE ${xw.join(' AND ')}
+  `).get(...xp) as any;
+
   return {
     week_start: wb.start,
     week_end: wb.end,
@@ -358,6 +414,8 @@ function calcWeeklyPlans(managerId: number, refDate: string, mgr: ReturnType<typ
     connections_leads: tr.leads,
     connections_target: weeklyLeadsTarget,
     connections_pct: weeklyLeadsTarget > 0 ? Math.round((tr.units / weeklyLeadsTarget) * 100) : null,
+    cross_fact: crossRow?.cnt || 0,
+    cross_target: cal.workingDays,
     source: (plan?.weekly_calls_norm > 0 || plan?.weekly_leads_norm > 0)
       ? 'weekly_plan'
       : (plan?.calls_norm > 0 || plan?.leads_norm > 0 ? 'from_monthly' : 'auto_default')
@@ -438,7 +496,6 @@ export function registerReportRoutes(app: Express): void {
     }
   });
 
-  // Менеджер может отмечать и удалять только свои собственные отсутствия (проверяется через scopeAllowsManager)
   app.post('/api/absences', requireRole('DIRECTOR', 'HEAD_OF_DEPT', 'MANAGER'), (req: any, res: any) => {
     const targetManagerId = req.body.manager_id ? Number(req.body.manager_id) : req.scope?.bitrixId;
     const { start_date, end_date, type, note } = req.body;
@@ -514,12 +571,8 @@ export function registerReportRoutes(app: Express): void {
   app.get('/api/reports/manager', (req: any, res: any) => {
     try {
       const requestedId = req.query.manager_id ? Number(req.query.manager_id) : req.scope?.bitrixId;
-      if (!requestedId) {
-        return res.status(400).json({ error: 'Укажите manager_id сотрудника' });
-      }
-      if (!scopeAllowsManager(req, requestedId)) {
-        return res.status(403).json({ error: 'Чужой отчёт недоступен' });
-      }
+      if (!requestedId) return res.status(400).json({ error: 'Укажите manager_id сотрудника' });
+      if (!scopeAllowsManager(req, requestedId)) return res.status(403).json({ error: 'Чужой отчёт недоступен' });
 
       const data = withCache(req, () => {
         const today = localToday();
@@ -529,9 +582,11 @@ export function registerReportRoutes(app: Express): void {
 
         const mgr = getManagerMeta(requestedId);
         const lprConfigured = isLeadRoleConfigured('lead_talked');
+        const dumpingConfigured = isLeadRoleConfigured('lead_dumping');
         const cbCodes = new Set(callbackStatusCodes());
         const cbConfigured = isLeadRoleConfigured('lead_callback') || cbCodes.size > 0;
         const talkedCodes = new Set(talkedStatusCodes());
+        const dumpCodes = new Set(dumpingStatusCodes());
         const trCodes = new Set(transferStatusCodes());
 
         const companyKeyOf = (companyId: any, inn: any, leadId: any, fallback: string): string => {
@@ -558,13 +613,25 @@ export function registerReportRoutes(app: Express): void {
             c.company_id, c.inn, c.primary_lead_id as lead_id,
             l.company_id as lead_company_id, l.inn as lead_inn,
             dd.company_id as deal_company_id, dd.inn as deal_inn,
-            COALESCE(c.base_id, l.base_id, dd.base_id, l2.base_id, 0) as eff_base_id,
+            COALESCE(
+              l.base_id,
+              CASE WHEN dd.base_source IN ('own_segment', 'lead') THEN dd.base_id END,
+              l2.base_id,
+              c.base_id,
+              0
+            ) as eff_base_id,
             COALESCE(b.name, 'Без базы') as base_name
           FROM calls c
           LEFT JOIN leads l ON l.bitrix_lead_id = c.primary_lead_id
           LEFT JOIN deals dd ON dd.bitrix_deal_id = c.primary_deal_id
           LEFT JOIN leads l2 ON dd.lead_id = l2.bitrix_lead_id
-          LEFT JOIN bases b ON b.id = COALESCE(c.base_id, l.base_id, dd.base_id, l2.base_id, 0)
+          LEFT JOIN bases b ON b.id = COALESCE(
+            l.base_id,
+            CASE WHEN dd.base_source IN ('own_segment', 'lead') THEN dd.base_id END,
+            l2.base_id,
+            c.base_id,
+            0
+          )
           WHERE ${cw.join(' AND ')}
         `).all(...cp) as any[];
 
@@ -578,6 +645,7 @@ export function registerReportRoutes(app: Express): void {
           valid_calls: number;
           contacts: Set<string>;
           talked: Set<string>;
+          dumping: Set<string>;
           transferredLeads: Set<number>;
           transferredUnits: number;
           callbacks: Set<number>;
@@ -594,6 +662,7 @@ export function registerReportRoutes(app: Express): void {
               valid_calls: 0,
               contacts: new Set(),
               talked: new Set(),
+              dumping: new Set(),
               transferredLeads: new Set(),
               transferredUnits: 0,
               callbacks: new Set(),
@@ -620,12 +689,12 @@ export function registerReportRoutes(app: Express): void {
             c.owner_id ? `${c.owner_type}:${c.owner_id}` : `call:${c.bitrix_call_id}`
           );
           acc.contacts.add(contactKey);
-          if (isValid && !lprConfigured) {
-            acc.talked.add(contactKey);
-          }
+          if (isValid && !lprConfigured) acc.talked.add(contactKey);
         }
 
-        const transferredMeta = new Map<number, { baseId: number; tariffs: any; productField: any; mainProduct: any }>();
+        const transferredMeta = new Map<number, {
+          baseId: number; tariffs: any; productField: any; leadProdName: any; leadProdGroup: any; mainProduct: any;
+        }>();
 
         const shW = ["sh.entity = 'lead'"];
         const shP: any[] = [];
@@ -636,13 +705,15 @@ export function registerReportRoutes(app: Express): void {
 
         const historyRows = db.prepare(`
           SELECT sh.entity_id as lead_id, sh.to_stage_id, sh.to_stage_name, sh.to_semantic,
-            l.company_id, l.inn, l.is_lpr_talked, l.is_lpr_interested, l.is_callback,
+            l.company_id, l.inn, l.is_lpr_talked, l.is_lpr_interested, l.is_callback, l.is_dumping,
             COALESCE(l.base_id, 0) as eff_base_id,
             COALESCE(b.name, 'Без базы') as base_name,
             l.product_tariffs, l.product_field,
+            pl.name as lead_prod_name, pl.product_group as lead_prod_group,
             p.name as main_product_name
           FROM stage_history sh
           LEFT JOIN leads l ON l.bitrix_lead_id = sh.entity_id
+          LEFT JOIN products pl ON pl.id = l.product_id
           LEFT JOIN bases b ON b.id = l.base_id
           LEFT JOIN products p ON p.id = b.main_product_id
           WHERE ${shW.join(' AND ')}
@@ -657,8 +728,13 @@ export function registerReportRoutes(app: Express): void {
 
           const stId = String(h.to_stage_id || '');
           const stNameNorm = String(h.to_stage_name || '').toLowerCase();
+          const isDumping = h.is_dumping === 1 || dumpCodes.has(stId) || stNameNorm.includes('демпинг');
 
-          if (h.is_lpr_talked === 1 || h.is_lpr_interested === 1 || (talkedCodes.size > 0 && talkedCodes.has(stId))) {
+          if (isDumping) {
+            acc.dumping.add(key);
+            acc.talked.add(key);
+          }
+          if (h.is_lpr_talked === 1 || h.is_lpr_interested === 1 || talkedCodes.has(stId) || stNameNorm.includes('дожим')) {
             acc.talked.add(key);
           }
           if (trCodes.has(stId) || h.to_semantic === 'S') {
@@ -669,6 +745,8 @@ export function registerReportRoutes(app: Express): void {
               baseId,
               tariffs: h.product_tariffs,
               productField: h.product_field,
+              leadProdName: h.lead_prod_name,
+              leadProdGroup: h.lead_prod_group,
               mainProduct: h.main_product_name
             });
           }
@@ -684,14 +762,16 @@ export function registerReportRoutes(app: Express): void {
 
         const touchedLeads = db.prepare(`
           SELECT l.bitrix_lead_id as lead_id, l.status_id, l.status_semantic, l.is_quality,
-            l.is_lpr_talked, l.is_lpr_interested, l.is_callback,
+            l.is_lpr_talked, l.is_lpr_interested, l.is_callback, l.is_dumping,
             l.company_id, l.inn,
             COALESCE(l.base_id, 0) as eff_base_id,
             COALESCE(b.name, 'Без базы') as base_name,
             l.product_tariffs, l.product_field,
+            pl.name as lead_prod_name, pl.product_group as lead_prod_group,
             p.name as main_product_name,
             bs.name as status_name
           FROM leads l
+          LEFT JOIN products pl ON pl.id = l.product_id
           LEFT JOIN bases b ON b.id = l.base_id
           LEFT JOIN products p ON p.id = b.main_product_id
           LEFT JOIN b24_lead_statuses bs ON bs.id = l.status_id
@@ -703,7 +783,8 @@ export function registerReportRoutes(app: Express): void {
           const stNameNorm = String(l.status_name || '').toLowerCase();
           const isTransferred = l.is_quality === 1 || l.status_semantic === 'S' || trCodes.has(stId);
           const isCallback = l.is_callback === 1 || cbCodes.has(stId) || stNameNorm.includes('перезвон');
-          const isTalked = l.is_lpr_talked === 1 || l.is_lpr_interested === 1 || (talkedCodes.size > 0 && talkedCodes.has(stId));
+          const isDumping = l.is_dumping === 1 || dumpCodes.has(stId) || stNameNorm.includes('демпинг');
+          const isTalked = l.is_lpr_talked === 1 || l.is_lpr_interested === 1 || isDumping || talkedCodes.has(stId) || stNameNorm.includes('дожим');
           if (!isTransferred && !isCallback && !isTalked) continue;
 
           const baseId = Number(l.eff_base_id) || 0;
@@ -711,6 +792,7 @@ export function registerReportRoutes(app: Express): void {
           const key = companyKeyOf(l.company_id, l.inn, l.lead_id, `lead:${l.lead_id}`);
           acc.contacts.add(key);
 
+          if (isDumping) acc.dumping.add(key);
           if (isTalked) acc.talked.add(key);
           if (isTransferred) {
             const lid = Number(l.lead_id);
@@ -721,6 +803,8 @@ export function registerReportRoutes(app: Express): void {
                 baseId,
                 tariffs: l.product_tariffs,
                 productField: l.product_field,
+                leadProdName: l.lead_prod_name,
+                leadProdGroup: l.lead_prod_group,
                 mainProduct: l.main_product_name
               });
             }
@@ -733,7 +817,10 @@ export function registerReportRoutes(app: Express): void {
           for (const [lid, meta] of transferredMeta.entries()) {
             const acc = byBase.get(meta.baseId);
             if (!acc) continue;
-            const prods = extractProductNames(meta.tariffs, meta.productField, dealProdMap.get(lid), meta.mainProduct);
+            const prods = extractProductNames(
+              meta.tariffs, meta.productField, meta.leadProdName, meta.leadProdGroup,
+              dealProdMap.get(lid), meta.mainProduct
+            );
             acc.transferredUnits += Math.max(1, prods.length);
             for (const pn of prods) acc.products.add(pn);
           }
@@ -744,10 +831,12 @@ export function registerReportRoutes(app: Express): void {
           .map(b => {
             const contacts = b.contacts.size;
             const talked = b.talked.size;
+            const dumping = b.dumping.size;
+            const talkedForConv = Math.max(0, talked - dumping);
             const transferredLeads = b.transferredLeads.size;
             const transferredUnits = b.transferredUnits || transferredLeads;
             const callbacks = b.callbacks.size;
-            const conversionPct = talked > 0 ? Math.round((transferredLeads / talked) * 100) : 0;
+            const conversionPct = talkedForConv > 0 ? Math.round((transferredLeads / talkedForConv) * 100) : 0;
             return {
               base_id: b.base_id,
               base_name: b.base_name,
@@ -755,6 +844,7 @@ export function registerReportRoutes(app: Express): void {
               valid_calls: b.valid_calls,
               contacts,
               talked,
+              dumping,
               transferred: transferredUnits,
               transferred_leads: transferredLeads,
               callbacks,
@@ -771,14 +861,14 @@ export function registerReportRoutes(app: Express): void {
         for (const b of basesReport) {
           const prodSuffix = b.transferred > 0 && b.products.length > 0 ? ` на ${b.products.join('+')}` : '';
           lines.push(`База ${b.base_name} из ${b.contacts} контактов, ${b.talked} поговорили, ${b.transferred} передано${prodSuffix}`);
+          if (b.dumping > 0) lines.push(`из них демпинг: ${b.dumping} (вне конверсии)`);
           if (b.callbacks > 0) lines.push(`+${b.callbacks} перезвонить`);
           lines.push(`Конверсия ${b.conversion_pct}%`);
         }
-        if (basesReport.length === 0) {
-          lines.push('Нет активности по базам за выбранный период.');
-        }
+        if (basesReport.length === 0) lines.push('Нет активности по базам за выбранный период.');
         lines.push('');
         lines.push(`Еженедельный план по подключениям выполнен на ${weekly.connections_pct !== null ? weekly.connections_pct + '%' : '— (нет рабочих дней)'}`);
+        if (weekly.cross_fact > 0) lines.push(`Бонусный кросс за неделю: ${weekly.cross_fact} (вне общего плана)`);
         lines.push(`Еженедельный план по звонкам выполнен на ${weekly.calls_pct !== null ? weekly.calls_pct + '%' : '— (нет рабочих дней)'}`);
 
         const notes: string[] = [];
@@ -786,10 +876,13 @@ export function registerReportRoutes(app: Express): void {
           notes.push(`Квалификация сотрудника не подтверждена — применён порог ${THRESHOLDS.ordinary} сек и норма ${DEFAULT_DAILY_CALLS_ORDINARY} зв./день.`);
         }
         if (!lprConfigured) {
-          notes.push('Поле «Поговорили с ЛПР» в Битрикс24 ещё не настроено — временно считаются уникальные компании с разговором ≥ порога.');
+          notes.push('Поле «Дожим на ТМ ЛПРа» / «Поговорили с ЛПР» в Б24 ещё не настроено — временно считаются уникальные компании с разговором ≥ порога.');
+        }
+        if (!dumpingConfigured) {
+          notes.push('Поле «Демпинг» ещё не добавлено в Б24 — после настройки демпинг будет выделяться отдельно и исключаться из конверсии.');
         }
         if (!cbConfigured) {
-          notes.push('Поле «Перезвонить» в Битрикс24 ещё не настроено — комментарии массово по API не выгружаются.');
+          notes.push('Поля «Перезвонить ЛПР» и «Перезвонить Секретарь» ещё не добавлены в Б24.');
         }
         if (!hasHistory) {
           notes.push('За этот период нет записей в stage_history — переходы взяты по текущему статусу лидов.');
@@ -803,6 +896,7 @@ export function registerReportRoutes(app: Express): void {
             valid_conversations: validConversations,
             contacts: basesReport.reduce((s, b) => s + b.contacts, 0),
             talked: basesReport.reduce((s, b) => s + b.talked, 0),
+            dumping: basesReport.reduce((s, b) => s + b.dumping, 0),
             transferred: basesReport.reduce((s, b) => s + b.transferred, 0),
             transferred_leads: basesReport.reduce((s, b) => s + b.transferred_leads, 0),
             callbacks: basesReport.reduce((s, b) => s + b.callbacks, 0)
@@ -828,7 +922,7 @@ export function registerReportRoutes(app: Express): void {
           ? String(req.query.month)
           : localToday().slice(0, 7);
         const { start, end } = monthBounds(month);
-        const departmentId = req.query.department_id ? Number(req.query.department_id) : null;
+        const departmentId = req.query.department_id;
         const sourceId = req.query.source_id ? String(req.query.source_id) : '';
         const onlyTm = req.query.onlyTm === 'true';
 
@@ -836,10 +930,10 @@ export function registerReportRoutes(app: Express): void {
         const up: any[] = [];
         const scU = scopeWhere(req, 'u.bitrix_id');
         if (scU.sql) { uw.push(scU.sql); up.push(...scU.params); }
-        if (departmentId) { uw.push('u.department_id = ?'); up.push(departmentId); }
+        pushDepartmentFilter(uw, up, 'u.department_id', departmentId);
 
         const users = db.prepare(`
-          SELECT u.bitrix_id, u.login, u.qualification, u.qualification_set_by,
+          SELECT u.bitrix_id, u.login, u.qualification, u.qualification_set_by, u.department_id,
             COALESCE(d.name, 'Без отдела') as department_name,
             p.working_days as plan_working_days,
             COALESCE(p.calls_norm, 0) as calls_norm,
@@ -858,6 +952,7 @@ export function registerReportRoutes(app: Express): void {
         const scC = scopeWhere(req, 'c.manager_id');
         if (scC.sql) { cw.push(scC.sql); cp.push(...scC.params); }
         pushLocalDateRange(cw, cp, 'c.started_at', start, end);
+        pushDepartmentFilter(cw, cp, 'u.department_id', departmentId);
         const callsByMgr = new Map<number, any>();
         for (const r of db.prepare(`
           SELECT c.manager_id, COUNT(c.id) as outbound,
@@ -881,6 +976,7 @@ export function registerReportRoutes(app: Express): void {
         const scL = scopeWhere(req, 'l.manager_id');
         if (scL.sql) { lw.push(scL.sql); lp.push(...scL.params); }
         pushLocalDateRange(lw, lp, 'l.created_at', start, end);
+        pushDepartmentFilter(lw, lp, 'u.department_id', departmentId);
         pushSourceFilter(lw, lp, 'l', sourceId);
         const leadsByMgr = new Map<number, any>();
         for (const r of db.prepare(`
@@ -890,6 +986,7 @@ export function registerReportRoutes(app: Express): void {
             SUM(CASE WHEN l.status_semantic = 'S' THEN 1 ELSE 0 END) as transfers,
             SUM(CASE WHEN l.status_semantic = 'F' THEN 1 ELSE 0 END) as refusals
           FROM leads l
+          LEFT JOIN users u ON l.manager_id = u.bitrix_id
           WHERE ${lw.join(' AND ')}
           GROUP BY l.manager_id
         `).all(...lp) as any[]) {
@@ -898,8 +995,11 @@ export function registerReportRoutes(app: Express): void {
 
         const qLeads = db.prepare(`
           SELECT l.bitrix_lead_id as lead_id, l.manager_id, l.product_tariffs, l.product_field,
+            pl.name as lead_prod_name, pl.product_group as lead_prod_group,
             p.name as main_product_name
           FROM leads l
+          LEFT JOIN users u ON l.manager_id = u.bitrix_id
+          LEFT JOIN products pl ON pl.id = l.product_id
           LEFT JOIN bases b ON b.id = l.base_id
           LEFT JOIN products p ON p.id = b.main_product_id
           WHERE ${lw.join(' AND ')} AND l.is_quality = 1
@@ -910,25 +1010,31 @@ export function registerReportRoutes(app: Express): void {
         const unitsByMgr = new Map<number, number>();
         for (const q of qLeads) {
           const mid = Number(q.manager_id);
-          const prods = extractProductNames(q.product_tariffs, q.product_field, dealProdMap.get(Number(q.lead_id)), q.main_product_name);
+          const prods = extractProductNames(
+            q.product_tariffs, q.product_field, q.lead_prod_name, q.lead_prod_group,
+            dealProdMap.get(Number(q.lead_id)), q.main_product_name
+          );
           unitsByMgr.set(mid, (unitsByMgr.get(mid) || 0) + Math.max(1, prods.length));
         }
 
         const PAY = paymentStageSql('d');
-        const dw = [PAY, 'd.created_at IS NOT NULL'];
+        const dealOwnerExpr = 'COALESCE(d.tm_manager_id, l.manager_id, d.manager_id)';
+        const dw = [PAY, 'COALESCE(d.stage_changed_at, d.created_at) IS NOT NULL'];
         const dp: any[] = [];
-        pushLocalDateRange(dw, dp, 'd.created_at', start, end);
+        pushLocalDateRange(dw, dp, 'COALESCE(d.stage_changed_at, d.created_at)', start, end);
+        pushDepartmentFilter(dw, dp, 'u.department_id', departmentId);
         pushSourceFilter(dw, dp, 'd', sourceId);
         if (onlyTm) dw.push(tmDealSql('d'));
         const dealsByMgr = new Map<number, any>();
         for (const r of db.prepare(`
-          SELECT COALESCE(d.tm_manager_id, l.manager_id, d.manager_id) as owner_mgr,
+          SELECT ${dealOwnerExpr} as owner_mgr,
             COUNT(d.id) as paid_deals,
             ROUND(SUM(d.amount), 2) as paid_amount,
             SUM(CASE WHEN d.is_cross_sale = 1 THEN 1 ELSE 0 END) as cross_deals
           FROM deals d
           LEFT JOIN leads l ON d.lead_id = l.bitrix_lead_id
-          WHERE ${dw.join(' AND ')} AND COALESCE(d.tm_manager_id, l.manager_id, d.manager_id) IS NOT NULL
+          LEFT JOIN users u ON ${dealOwnerExpr} = u.bitrix_id
+          WHERE ${dw.join(' AND ')} AND ${dealOwnerExpr} IS NOT NULL
           GROUP BY owner_mgr
         `).all(...dp) as any[]) {
           dealsByMgr.set(Number(r.owner_mgr), r);
@@ -966,6 +1072,7 @@ export function registerReportRoutes(app: Express): void {
           return {
             manager_id: mid,
             login: u.login,
+            department_id: u.department_id || 0,
             department_name: u.department_name,
             qualification: qualKnown ? u.qualification : 'не задана',
             threshold,
@@ -997,7 +1104,35 @@ export function registerReportRoutes(app: Express): void {
           || r.paid_deals > 0 || r.absences_days > 0
         );
 
-        return { month, startDate: start, endDate: end, rows };
+        const deptMap = new Map<string, any>();
+        for (const r of rows) {
+          const key = r.department_name;
+          let d = deptMap.get(key);
+          if (!d) {
+            d = {
+              department_name: key, managers_count: 0,
+              valid_conversations: 0, calls_norm: 0,
+              quality_leads: 0, leads_norm: 0,
+              cross_deals: 0, paid_deals: 0, paid_amount: 0
+            };
+            deptMap.set(key, d);
+          }
+          d.managers_count++;
+          d.valid_conversations += r.valid_conversations;
+          d.calls_norm += r.calls_norm;
+          d.quality_leads += r.quality_leads;
+          d.leads_norm += r.leads_norm;
+          d.cross_deals += r.cross_deals;
+          d.paid_deals += r.paid_deals;
+          d.paid_amount = Math.round((d.paid_amount + r.paid_amount) * 100) / 100;
+        }
+        const departments_summary = Array.from(deptMap.values()).map(d => ({
+          ...d,
+          calls_plan_pct: d.calls_norm > 0 ? Math.round((d.valid_conversations / d.calls_norm) * 100) : null,
+          leads_plan_pct: d.leads_norm > 0 ? Math.round((d.quality_leads / d.leads_norm) * 100) : null
+        }));
+
+        return { month, startDate: start, endDate: end, rows, departments_summary };
       });
 
       res.json(data);
@@ -1014,21 +1149,24 @@ export function registerReportRoutes(app: Express): void {
         const IMP = importStatusSql('l.status_id');
         const PAY = paymentStageSql('d');
         const talkedCodes = talkedStatusCodes();
+        const dumpCodes = dumpingStatusCodes();
         const interestedCodes = interestedLprStatusCodes();
         const lprConfigured = isLeadRoleConfigured('lead_talked');
+        const dumpingConfigured = isLeadRoleConfigured('lead_dumping') || dumpCodes.length > 0;
         const interestedConfigured = isLeadRoleConfigured('lead_lpr_interested');
 
+        const callBaseExpr = `COALESCE(l.base_id, CASE WHEN dd.base_source IN ('own_segment', 'lead') THEN dd.base_id END, l2.base_id, c.base_id, 0)`;
         const cwB = ["c.direction = 'outgoing'", 'c.started_at IS NOT NULL'];
         const cpB: any[] = [];
         const scC = scopeWhere(req, 'c.manager_id');
         if (scC.sql) { cwB.push(scC.sql); cpB.push(...scC.params); }
         pushLocalDateRange(cwB, cpB, 'c.started_at', startDate, endDate);
-        if (base_id) { cwB.push('COALESCE(c.base_id, l.base_id, dd.base_id, l2.base_id, 0) = ?'); cpB.push(Number(base_id)); }
-        if (department_id) { cwB.push('u.department_id = ?'); cpB.push(Number(department_id)); }
+        if (base_id) { cwB.push(`${callBaseExpr} = ?`); cpB.push(Number(base_id)); }
+        pushDepartmentFilter(cwB, cpB, 'u.department_id', department_id);
 
         const callsByBase = new Map<number, any>();
         for (const r of db.prepare(`
-          SELECT COALESCE(c.base_id, l.base_id, dd.base_id, l2.base_id, 0) as eff_base_id,
+          SELECT ${callBaseExpr} as eff_base_id,
             COUNT(c.id) as outbound_calls,
             SUM(CASE WHEN c.duration_seconds >= (
               CASE WHEN u.qualification = 'ведущий' AND u.qualification_set_by IS NOT NULL
@@ -1051,7 +1189,7 @@ export function registerReportRoutes(app: Express): void {
         if (scL.sql) { lwB.push(scL.sql); lpB.push(...scL.params); }
         pushLocalDateRange(lwB, lpB, 'l.created_at', startDate, endDate);
         if (base_id) { lwB.push('COALESCE(l.base_id, 0) = ?'); lpB.push(Number(base_id)); }
-        if (department_id) { lwB.push('u.department_id = ?'); lpB.push(Number(department_id)); }
+        pushDepartmentFilter(lwB, lpB, 'u.department_id', department_id);
         pushSourceFilter(lwB, lpB, 'l', source_id);
 
         const talkedSql = lprConfigured
@@ -1059,22 +1197,30 @@ export function registerReportRoutes(app: Express): void {
               ? `(l.is_lpr_talked = 1 OR l.status_id IN (${talkedCodes.map(c => `'${c}'`).join(',')}))`
               : 'l.is_lpr_talked = 1')
           : '0';
+        const dumpSql = dumpingConfigured
+          ? (dumpCodes.length
+              ? `(l.is_dumping = 1 OR l.status_id IN (${dumpCodes.map(c => `'${c}'`).join(',')}))`
+              : 'l.is_dumping = 1')
+          : '0';
         const interestedSql = interestedConfigured
           ? (interestedCodes.length
               ? `(l.is_lpr_interested = 1 OR l.status_id IN (${interestedCodes.map(c => `'${c}'`).join(',')}))`
               : 'l.is_lpr_interested = 1')
           : '0';
 
+        const uniqCompanyExpr = `COALESCE(CAST(NULLIF(l.company_id, 0) AS TEXT), NULLIF(TRIM(l.inn), ''), 'lead:' || l.bitrix_lead_id)`;
+
         const leadsByBase = new Map<number, any>();
         for (const r of db.prepare(`
           SELECT COALESCE(l.base_id, 0) as eff_base_id,
             COUNT(l.id) as total_leads,
             SUM(CASE WHEN ${IMP} THEN 1 ELSE 0 END) as import_leads,
-            SUM(CASE WHEN NOT ${IMP} THEN 1 ELSE 0 END) as taken_in_work,
+            COUNT(DISTINCT CASE WHEN NOT ${IMP} THEN ${uniqCompanyExpr} END) as taken_in_work,
             SUM(CASE WHEN l.is_quality = 1 THEN 1 ELSE 0 END) as quality_leads,
             SUM(CASE WHEN l.status_semantic = 'S' THEN 1 ELSE 0 END) as transfers,
             SUM(CASE WHEN l.status_semantic = 'F' THEN 1 ELSE 0 END) as refusals,
-            SUM(CASE WHEN ${talkedSql} OR ${interestedSql} OR l.is_quality = 1 THEN 1 ELSE 0 END) as lpr_talks_raw,
+            SUM(CASE WHEN ${dumpSql} THEN 1 ELSE 0 END) as dumping_raw,
+            SUM(CASE WHEN ${talkedSql} OR ${dumpSql} OR ${interestedSql} OR l.is_quality = 1 THEN 1 ELSE 0 END) as lpr_talks_raw,
             SUM(CASE WHEN ${interestedSql} THEN 1 ELSE 0 END) as lpr_interested_raw
           FROM leads l
           LEFT JOIN users u ON l.manager_id = u.bitrix_id
@@ -1085,19 +1231,20 @@ export function registerReportRoutes(app: Express): void {
         }
 
         const dealOwnerExpr = 'COALESCE(d.tm_manager_id, l.manager_id, d.manager_id)';
-        const dwB = ['d.created_at IS NOT NULL', PAY];
+        const exactBaseExpr = `COALESCE(${EXACT_DEAL_BASE}, 0)`;
+        const dwB = ['COALESCE(d.stage_changed_at, d.created_at) IS NOT NULL', PAY];
         const dpB: any[] = [];
         const scD = scopeWhere(req, dealOwnerExpr);
         if (scD.sql) { dwB.push(scD.sql); dpB.push(...scD.params); }
-        pushLocalDateRange(dwB, dpB, 'd.created_at', startDate, endDate);
-        if (base_id) { dwB.push('COALESCE(d.base_id, l.base_id, 0) = ?'); dpB.push(Number(base_id)); }
-        if (department_id) { dwB.push('u.department_id = ?'); dpB.push(Number(department_id)); }
+        pushLocalDateRange(dwB, dpB, 'COALESCE(d.stage_changed_at, d.created_at)', startDate, endDate);
+        if (base_id) { dwB.push(`${exactBaseExpr} = ?`); dpB.push(Number(base_id)); }
+        pushDepartmentFilter(dwB, dpB, 'u.department_id', department_id);
         pushSourceFilter(dwB, dpB, 'd', source_id);
         if (onlyTm === 'true') dwB.push(tmDealSql('d'));
 
         const dealsByBase = new Map<number, any>();
         for (const r of db.prepare(`
-          SELECT COALESCE(d.base_id, l.base_id, 0) as eff_base_id,
+          SELECT ${exactBaseExpr} as eff_base_id,
             COUNT(d.id) as paid_deals,
             COUNT(DISTINCT CASE WHEN d.lead_id IS NOT NULL THEN d.lead_id END) as unique_paid_leads,
             SUM(CASE WHEN d.lead_id IS NULL THEN 1 ELSE 0 END) as deals_without_lead,
@@ -1137,7 +1284,9 @@ export function registerReportRoutes(app: Express): void {
           const taken = l.taken_in_work || 0;
           const quality = l.quality_leads || 0;
           const transfers = l.transfers || 0;
+          const dumping = dumpingConfigured ? (l.dumping_raw || 0) : 0;
           const lprTalks = lprConfigured ? (l.lpr_talks_raw || 0) : null;
+          const lprTalksClean = lprTalks !== null ? Math.max(0, lprTalks - dumping) : null;
           const lprInterested = (lprConfigured && interestedConfigured) ? (l.lpr_interested_raw || 0) : null;
           const paidDeals = d.paid_deals || 0;
           const uniquePaidLeads = d.unique_paid_leads || 0;
@@ -1155,6 +1304,7 @@ export function registerReportRoutes(app: Express): void {
             quality_leads: quality,
             transfers,
             lpr_talks: lprTalks,
+            dumping_count: dumping,
             lpr_interested: lprInterested,
             refusals: l.refusals || 0,
             paid_deals: paidDeals,
@@ -1163,9 +1313,9 @@ export function registerReportRoutes(app: Express): void {
             paid_amount: d.paid_amount || 0,
             conv_calls_to_talk: pct(validConv, outbound),
             conv_transfer_from_all_talks: pct(quality, validConv),
-            conv_transfer_from_lpr: lprTalks !== null ? pct(quality, lprTalks) : null,
+            conv_transfer_from_lpr: lprTalksClean !== null ? pct(quality, lprTalksClean) : null,
             conv_lpr_from_all_talks: lprTalks !== null ? pct(lprTalks, validConv) : null,
-            conv_interested_from_lpr: (lprInterested !== null && lprTalks !== null) ? pct(lprInterested, lprTalks) : null,
+            conv_interested_from_lpr: (lprInterested !== null && lprTalksClean !== null) ? pct(lprInterested, lprTalksClean) : null,
             conv_work_to_quality: pct(quality, taken),
             conv_quality_to_sale: pct(uniquePaidLeads, quality),
             conv_quality_to_deals: pct(paidDeals, quality)
@@ -1194,11 +1344,12 @@ export function registerReportRoutes(app: Express): void {
         const leadsByMgr = new Map<number, any>();
         for (const r of db.prepare(`
           SELECT l.manager_id,
-            SUM(CASE WHEN NOT ${IMP} THEN 1 ELSE 0 END) as taken_in_work,
+            COUNT(DISTINCT CASE WHEN NOT ${IMP} THEN ${uniqCompanyExpr} END) as taken_in_work,
             SUM(CASE WHEN l.is_quality = 1 THEN 1 ELSE 0 END) as quality_leads,
             SUM(CASE WHEN l.status_semantic = 'S' THEN 1 ELSE 0 END) as transfers,
             SUM(CASE WHEN l.status_semantic = 'F' THEN 1 ELSE 0 END) as refusals,
-            SUM(CASE WHEN ${talkedSql} OR ${interestedSql} OR l.is_quality = 1 THEN 1 ELSE 0 END) as lpr_talks_raw,
+            SUM(CASE WHEN ${dumpSql} THEN 1 ELSE 0 END) as dumping_raw,
+            SUM(CASE WHEN ${talkedSql} OR ${dumpSql} OR ${interestedSql} OR l.is_quality = 1 THEN 1 ELSE 0 END) as lpr_talks_raw,
             SUM(CASE WHEN ${interestedSql} THEN 1 ELSE 0 END) as lpr_interested_raw
           FROM leads l
           LEFT JOIN users u ON l.manager_id = u.bitrix_id
@@ -1244,7 +1395,9 @@ export function registerReportRoutes(app: Express): void {
           const taken = l.taken_in_work || 0;
           const quality = l.quality_leads || 0;
           const transfers = l.transfers || 0;
+          const dumping = dumpingConfigured ? (l.dumping_raw || 0) : 0;
           const lprTalks = lprConfigured ? (l.lpr_talks_raw || 0) : null;
+          const lprTalksClean = lprTalks !== null ? Math.max(0, lprTalks - dumping) : null;
           const lprInterested = (lprConfigured && interestedConfigured) ? (l.lpr_interested_raw || 0) : null;
           const paidDeals = d.paid_deals || 0;
           const uniquePaidLeads = d.unique_paid_leads || 0;
@@ -1259,6 +1412,7 @@ export function registerReportRoutes(app: Express): void {
             quality_leads: quality,
             transfers,
             lpr_talks: lprTalks,
+            dumping_count: dumping,
             lpr_interested: lprInterested,
             refusals: l.refusals || 0,
             paid_deals: paidDeals,
@@ -1266,9 +1420,9 @@ export function registerReportRoutes(app: Express): void {
             paid_amount: d.paid_amount || 0,
             conv_calls_to_talk: pct(validConv, outbound),
             conv_transfer_from_all_talks: pct(quality, validConv),
-            conv_transfer_from_lpr: lprTalks !== null ? pct(quality, lprTalks) : null,
+            conv_transfer_from_lpr: lprTalksClean !== null ? pct(quality, lprTalksClean) : null,
             conv_lpr_from_all_talks: lprTalks !== null ? pct(lprTalks, validConv) : null,
-            conv_interested_from_lpr: (lprInterested !== null && lprTalks !== null) ? pct(lprInterested, lprTalks) : null,
+            conv_interested_from_lpr: (lprInterested !== null && lprTalksClean !== null) ? pct(lprInterested, lprTalksClean) : null,
             conv_work_to_quality: pct(quality, taken),
             conv_quality_to_sale: pct(uniquePaidLeads, quality),
             conv_quality_to_deals: pct(paidDeals, quality)
@@ -1281,6 +1435,7 @@ export function registerReportRoutes(app: Express): void {
           acc.taken_in_work += b.taken_in_work;
           acc.quality_leads += b.quality_leads;
           acc.transfers += b.transfers;
+          acc.dumping_count += b.dumping_count;
           if (b.lpr_talks !== null) acc.lpr_talks += b.lpr_talks;
           if (b.lpr_interested !== null) acc.lpr_interested += b.lpr_interested;
           acc.paid_deals += b.paid_deals;
@@ -1290,12 +1445,15 @@ export function registerReportRoutes(app: Express): void {
           return acc;
         }, {
           outbound_calls: 0, valid_conversations: 0, taken_in_work: 0, quality_leads: 0,
-          transfers: 0, lpr_talks: 0, lpr_interested: 0,
+          transfers: 0, dumping_count: 0, lpr_talks: 0, lpr_interested: 0,
           paid_deals: 0, unique_paid_leads: 0, deals_without_lead: 0, paid_amount: 0
         });
 
+        const totalLprClean = Math.max(0, totals.lpr_talks - totals.dumping_count);
+
         return {
           lpr_mapping_configured: lprConfigured,
+          dumping_mapping_configured: dumpingConfigured,
           interested_mapping_configured: interestedConfigured,
           totals: {
             ...totals,
@@ -1304,9 +1462,9 @@ export function registerReportRoutes(app: Express): void {
             paid_amount: Math.round(totals.paid_amount * 100) / 100,
             conv_calls_to_talk: pct(totals.valid_conversations, totals.outbound_calls),
             conv_transfer_from_all_talks: pct(totals.quality_leads, totals.valid_conversations),
-            conv_transfer_from_lpr: lprConfigured ? pct(totals.quality_leads, totals.lpr_talks) : null,
+            conv_transfer_from_lpr: lprConfigured ? pct(totals.quality_leads, totalLprClean) : null,
             conv_lpr_from_all_talks: lprConfigured ? pct(totals.lpr_talks, totals.valid_conversations) : null,
-            conv_interested_from_lpr: (lprConfigured && interestedConfigured) ? pct(totals.lpr_interested, totals.lpr_talks) : null,
+            conv_interested_from_lpr: (lprConfigured && interestedConfigured) ? pct(totals.lpr_interested, totalLprClean) : null,
             conv_work_to_quality: pct(totals.quality_leads, totals.taken_in_work),
             conv_quality_to_sale: pct(totals.unique_paid_leads, totals.quality_leads),
             conv_quality_to_deals: pct(totals.paid_deals, totals.quality_leads)

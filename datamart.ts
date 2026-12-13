@@ -10,16 +10,42 @@ const yieldLoop = () => new Promise<void>(resolve => setImmediate(resolve));
 
 const normName = (s: any): string =>
   String(s ?? '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/gi, ' ').trim();
-try { db.function('norm_name', { deterministic: true }, normName); } catch { /* уже есть */ }
+try { db.function('norm_name', { deterministic: true }, normName); } catch {  }
 
-// Тюнинг SQLite: держим рабочий кэш и временные сортировки в ОЗУ + memory-mapped I/O
+export function normalizeProductGroup(rawGroup?: any, rawName?: any): string {
+  const g = String(rawGroup ?? '').trim();
+  const n = String(rawName ?? '').trim();
+  const src = `${g} ${n}`.toLowerCase().replace(/ё/g, 'е');
+
+  if (!src.trim()) return 'Без продукта';
+  if (/(^|[^a-zа-я0-9])кцр([^a-zа-я0-9]|$)|центр\s+регистрац/i.test(src)) return 'КЦР';
+  if (/(^|[^a-zа-я0-9])(i?кэдо|ikedo)([^a-zа-я0-9]|$)|кадров\S*\s+эдо/i.test(src)) return 'КЭДО';
+  if (/1с[\s\-]*эпд|эпд|перевозочн/i.test(src)) return 'ЭПД';
+  if (/(^|[^a-zа-я0-9])(доки|doki)([^a-zа-я0-9]|$)/i.test(src)) return 'Доки';
+  if (/1с[\s\-]*отчет/i.test(src)) return '1С-Отчётность';
+  if (/астрал[\s.\-]*отчет|отчет\s*5|отчет\s*онлайн/i.test(src)) return 'Астрал Отчёт';
+  if (/1с[\s\-]*эдо|астрал[\s.\-]*эдо|сервер\s*эдо|коннектор\S*\s*эдо/i.test(src)) return 'Астрал.ЭДО';
+  if (/мчд|доверенност/i.test(src)) return 'МЧД / Доверенность';
+  if (/офд|ккт/i.test(src)) return 'Астрал.ОФД / ККТ';
+  if (/эксперт|checker|чекер|скрининг|контрагент/i.test(src)) return 'Астрал.Эксперт / Checker';
+  if (/подпис|астрал[\s\-]*эт|кэп|эцп/i.test(src)) return 'Астрал.Подпись';
+  if (/криптопро|носител|рутокен|джакарт|jacarta|токен|флеш/i.test(src)) return 'КриптоПро / Носители';
+  if (/(^|[^a-zа-я0-9])1с([^a-zа-я0-9]|$)/i.test(src)) return '1С';
+  if (/(^|[^a-zа-я0-9])эдо([^a-zа-я0-9]|$)/i.test(src)) return 'Астрал.ЭДО';
+
+  if (g && !/^\d+$/.test(g) && !/избранное|неактуально|без группы/i.test(g) && g.length <= 42) {
+    return g;
+  }
+  return 'Прочие продукты';
+}
+
 try {
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
   db.pragma('temp_store = MEMORY');
-  db.pragma('cache_size = -64000');     // ~64 МБ кэш страниц в ОЗУ
-  db.pragma('mmap_size = 268435456');   // 256 МБ memory-mapped I/O
-} catch { /* ignore */ }
+  db.pragma('cache_size = -64000');
+  db.pragma('mmap_size = 268435456');
+} catch {  }
 
 export function ensureDatamartSchema(): void {
   db.exec(`
@@ -123,7 +149,7 @@ export function ensureDatamartSchema(): void {
       source_id TEXT NOT NULL DEFAULT '',
       is_tm INTEGER NOT NULL DEFAULT 0,
       okved TEXT NOT NULL DEFAULT '',
-      product_group TEXT NOT NULL DEFAULT 'Без группы',
+      product_group TEXT NOT NULL DEFAULT 'Без продукта',
       product_name TEXT NOT NULL DEFAULT '',
       is_cross_sale INTEGER NOT NULL DEFAULT 0,
       deals_count INTEGER NOT NULL DEFAULT 0,
@@ -141,7 +167,7 @@ export function ensureDatamartSchema(): void {
       manager_id INTEGER NOT NULL DEFAULT 0,
       base_id INTEGER NOT NULL DEFAULT 0,
       source_id TEXT NOT NULL DEFAULT '',
-      product_group TEXT NOT NULL DEFAULT 'Без группы',
+      product_group TEXT NOT NULL DEFAULT 'Без продукта',
       tariff_name TEXT NOT NULL DEFAULT '',
       leads_count INTEGER NOT NULL DEFAULT 0,
       quality_leads INTEGER NOT NULL DEFAULT 0
@@ -154,6 +180,7 @@ export function ensureDatamartSchema(): void {
       department_id INTEGER NOT NULL DEFAULT 0,
       base_id INTEGER NOT NULL DEFAULT 0,
       product_id INTEGER NOT NULL DEFAULT 0,
+      product_group TEXT NOT NULL DEFAULT '',
       source_id TEXT NOT NULL DEFAULT '',
       okved TEXT NOT NULL DEFAULT '',
       reason_id INTEGER NOT NULL DEFAULT 0,
@@ -166,6 +193,7 @@ export function ensureDatamartSchema(): void {
     CREATE TABLE IF NOT EXISTS dm_calls_coverage (
       date TEXT NOT NULL,
       manager_id INTEGER NOT NULL DEFAULT 0,
+      department_id INTEGER NOT NULL DEFAULT 0,
       base_id INTEGER NOT NULL DEFAULT 0,
       source_id TEXT NOT NULL DEFAULT '',
       total_calls INTEGER NOT NULL DEFAULT 0,
@@ -223,6 +251,11 @@ export function ensureDatamartSchema(): void {
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  try { db.exec(`ALTER TABLE dm_refusals ADD COLUMN product_group TEXT NOT NULL DEFAULT ''`); } catch {  }
+  try { db.exec(`ALTER TABLE dm_calls_coverage ADD COLUMN department_id INTEGER NOT NULL DEFAULT 0`); } catch {  }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_dm_ref_pg ON dm_refusals(product_group, reason_id)`); } catch {  }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_dm_cc_dept ON dm_calls_coverage(department_id, date)`); } catch {  }
 }
 ensureDatamartSchema();
 
@@ -283,7 +316,7 @@ function sourceFingerprint(): string {
   const d = (db.prepare('SELECT COUNT(*) c FROM deals').get() as any)?.c || 0;
   const l = (db.prepare('SELECT COUNT(*) c FROM leads').get() as any)?.c || 0;
   const c = (db.prepare('SELECT COUNT(*) c FROM calls').get() as any)?.c || 0;
-  return `${s}:${a}:${d}:${l}:${c}`;
+  return `v2:${s}:${a}:${d}:${l}:${c}`;
 }
 
 function writeMeta(martName: string, rows: number, ms: number, fp: string, status = 'ready', err: string | null = null): void {
@@ -310,7 +343,7 @@ function parseProductTariffs(rawJson: any, fallbackField?: any): Array<{ group: 
     if (idx > 0) {
       const grp = trimmed.slice(0, idx).trim();
       const trf = trimmed.slice(idx + 1).trim();
-      if (grp) out.push({ group: grp, tariff: trf || grp });
+      if (grp && !/^\d+$/.test(grp)) out.push({ group: grp, tariff: trf || grp });
     } else if (!/^\d+$/.test(trimmed)) {
       out.push({ group: trimmed, tariff: trimmed });
     }
@@ -319,7 +352,7 @@ function parseProductTariffs(rawJson: any, fallbackField?: any): Array<{ group: 
     try {
       const arr = JSON.parse(rawJson);
       if (Array.isArray(arr)) arr.forEach(x => pushStr(String(x || '')));
-    } catch { /* ignore */ }
+    } catch {  }
   }
   if (!out.length && fallbackField) {
     for (const part of String(fallbackField).split(/[,;|+]/)) pushStr(part);
@@ -327,7 +360,8 @@ function parseProductTariffs(rawJson: any, fallbackField?: any): Array<{ group: 
   return out;
 }
 
-// ---------- 1. dm_daily_kpi ----------
+const EXACT_DEAL_BASE = `COALESCE(CASE WHEN d.base_source IN ('own_segment', 'lead') OR d.base_source IS NULL THEN d.base_id END, l.base_id, 0)`;
+
 function buildDailyKpi(fp: string): number {
   const t0 = Date.now();
   const IMP = importStatusSql('l.status_id');
@@ -346,7 +380,13 @@ function buildDailyKpi(fp: string): number {
         ${localDate('c.started_at')} as d_date,
         COALESCE(c.manager_id, 0),
         COALESCE(u.department_id, 0),
-        COALESCE(c.base_id, l.base_id, dd.base_id, l2.base_id, 0),
+        COALESCE(
+          l.base_id,
+          CASE WHEN dd.base_source IN ('own_segment', 'lead') THEN dd.base_id END,
+          l2.base_id,
+          c.base_id,
+          0
+        ),
         COALESCE(b.main_product_id, 0),
         COALESCE(NULLIF(l.source_id, ''), NULLIF(dd.source_id, ''), ''),
         1,
@@ -360,10 +400,22 @@ function buildDailyKpi(fp: string): number {
       LEFT JOIN leads l ON l.bitrix_lead_id = COALESCE(c.primary_lead_id, CASE WHEN c.owner_type = 'lead' THEN c.owner_id END)
       LEFT JOIN deals dd ON dd.bitrix_deal_id = COALESCE(c.primary_deal_id, CASE WHEN c.owner_type = 'deal' THEN c.owner_id END)
       LEFT JOIN leads l2 ON dd.lead_id = l2.bitrix_lead_id
-      LEFT JOIN bases b ON b.id = COALESCE(c.base_id, l.base_id, dd.base_id, l2.base_id, 0)
+      LEFT JOIN bases b ON b.id = COALESCE(
+        l.base_id,
+        CASE WHEN dd.base_source IN ('own_segment', 'lead') THEN dd.base_id END,
+        l2.base_id,
+        c.base_id,
+        0
+      )
       WHERE c.direction = 'outgoing' AND c.started_at IS NOT NULL
       GROUP BY d_date, COALESCE(c.manager_id, 0),
-               COALESCE(c.base_id, l.base_id, dd.base_id, l2.base_id, 0),
+               COALESCE(
+                 l.base_id,
+                 CASE WHEN dd.base_source IN ('own_segment', 'lead') THEN dd.base_id END,
+                 l2.base_id,
+                 c.base_id,
+                 0
+               ),
                COALESCE(b.main_product_id, 0),
                COALESCE(NULLIF(l.source_id, ''), NULLIF(dd.source_id, ''), '')
     `).run();
@@ -405,16 +457,16 @@ function buildDailyKpi(fp: string): number {
       WITH PaidDeals AS (
         SELECT
           d.id, d.bitrix_deal_id, d.lead_id, d.amount, d.is_cross_sale,
-          ${localDate('d.created_at')} as d_date,
+          ${localDate('COALESCE(d.stage_changed_at, d.created_at)')} as d_date,
           COALESCE(d.tm_manager_id, l.manager_id, d.manager_id, 0) as owner_mgr,
-          COALESCE(d.base_id, l.base_id, 0) as eff_base_id,
+          ${EXACT_DEAL_BASE} as eff_base_id,
           COALESCE(d.actual_product_id, d.product_id, b.main_product_id, 0) as eff_prod_id,
           COALESCE(d.source_id, '') as eff_source_id,
-          CASE WHEN ${TM} THEN 1 ELSE 0 END as eff_is_tm
+          CASE WHEN ${TM} OR d.tm_manager_id IS NOT NULL OR d.base_source IN ('own_segment', 'lead') THEN 1 ELSE 0 END as eff_is_tm
         FROM deals d
         LEFT JOIN leads l ON d.lead_id = l.bitrix_lead_id
-        LEFT JOIN bases b ON b.id = COALESCE(d.base_id, l.base_id)
-        WHERE d.created_at IS NOT NULL AND ${PAY}
+        LEFT JOIN bases b ON b.id = ${EXACT_DEAL_BASE}
+        WHERE COALESCE(d.stage_changed_at, d.created_at) IS NOT NULL AND ${PAY}
       ),
       RowStats AS (
         SELECT dp.bitrix_deal_id, COUNT(*) as rows_count, SUM(dp.sum) as rows_sum,
@@ -463,7 +515,6 @@ function buildDailyKpi(fp: string): number {
   return cnt;
 }
 
-// ---------- 2. dm_deals_funnel и dm_loss_stages ----------
 function buildDealsFunnel(fp: string): { funnel: number; loss: number } {
   const t0 = Date.now();
   const TM = tmDealSql('d');
@@ -482,12 +533,12 @@ function buildDealsFunnel(fp: string): { funnel: number; loss: number } {
       SELECT
         ${localDate('d.created_at')} as d_date,
         COALESCE(d.manager_id, 0),
-        COALESCE(u.department_id, 0),
+        COALESCE(u_tm.department_id, u.department_id, 0),
         COALESCE(d.category_id, 0),
         COALESCE(d.category_name, 'Общая воронка'),
-        COALESCE(d.base_id, l.base_id, 0),
+        ${EXACT_DEAL_BASE} as eff_base,
         COALESCE(d.source_id, ''),
-        CASE WHEN ${TM} THEN 1 ELSE 0 END as eff_is_tm,
+        CASE WHEN ${TM} OR d.tm_manager_id IS NOT NULL OR d.base_source IN ('own_segment', 'lead') THEN 1 ELSE 0 END as eff_is_tm,
         COALESCE(NULLIF(d.okved, ''), c.okved, '') as eff_okved,
         CASE WHEN d.is_cross_sale = 1 THEN 1 ELSE 0 END as eff_cross,
         COUNT(d.id),
@@ -511,10 +562,11 @@ function buildDealsFunnel(fp: string): { funnel: number; loss: number } {
       FROM deals d
       LEFT JOIN leads l ON d.lead_id = l.bitrix_lead_id
       LEFT JOIN users u ON d.manager_id = u.bitrix_id
+      LEFT JOIN users u_tm ON COALESCE(d.tm_manager_id, l.manager_id) = u_tm.bitrix_id
       LEFT JOIN companies c ON c.inn = d.inn
       WHERE d.created_at IS NOT NULL
-      GROUP BY d_date, COALESCE(d.manager_id, 0), COALESCE(u.department_id, 0),
-               COALESCE(d.category_id, 0), COALESCE(d.base_id, l.base_id, 0),
+      GROUP BY d_date, COALESCE(d.manager_id, 0), COALESCE(u_tm.department_id, u.department_id, 0),
+               COALESCE(d.category_id, 0), eff_base,
                COALESCE(d.source_id, ''), eff_is_tm, eff_okved, eff_cross
     `).run();
 
@@ -528,14 +580,14 @@ function buildDealsFunnel(fp: string): { funnel: number; loss: number } {
       SELECT
         ${localDate('d.created_at')} as d_date,
         COALESCE(d.manager_id, 0),
-        COALESCE(u.department_id, 0),
+        COALESCE(u_tm.department_id, u.department_id, 0),
         COALESCE(d.category_id, 0),
         COALESCE(d.category_name, 'Общая воронка'),
         COALESCE(d.stage_id, ''),
         COALESCE(d.stage_name, d.stage_id, 'Не указана'),
-        COALESCE(d.base_id, l.base_id, 0),
+        ${EXACT_DEAL_BASE} as eff_base,
         COALESCE(d.source_id, ''),
-        CASE WHEN ${TM} THEN 1 ELSE 0 END as eff_is_tm,
+        CASE WHEN ${TM} OR d.tm_manager_id IS NOT NULL OR d.base_source IN ('own_segment', 'lead') THEN 1 ELSE 0 END as eff_is_tm,
         COALESCE(NULLIF(d.okved, ''), c.okved, '') as eff_okved,
         CASE WHEN d.is_cross_sale = 1 THEN 1 ELSE 0 END as eff_cross,
         COUNT(d.id),
@@ -543,11 +595,12 @@ function buildDealsFunnel(fp: string): { funnel: number; loss: number } {
       FROM deals d
       LEFT JOIN leads l ON d.lead_id = l.bitrix_lead_id
       LEFT JOIN users u ON d.manager_id = u.bitrix_id
+      LEFT JOIN users u_tm ON COALESCE(d.tm_manager_id, l.manager_id) = u_tm.bitrix_id
       LEFT JOIN companies c ON c.inn = d.inn
       WHERE d.created_at IS NOT NULL AND d.stage_semantic = 'F'
-      GROUP BY d_date, COALESCE(d.manager_id, 0), COALESCE(u.department_id, 0),
+      GROUP BY d_date, COALESCE(d.manager_id, 0), COALESCE(u_tm.department_id, u.department_id, 0),
                COALESCE(d.category_id, 0), COALESCE(d.stage_id, ''),
-               COALESCE(d.base_id, l.base_id, 0), COALESCE(d.source_id, ''),
+               eff_base, COALESCE(d.source_id, ''),
                eff_is_tm, eff_okved, eff_cross
     `).run();
   })();
@@ -560,28 +613,29 @@ function buildDealsFunnel(fp: string): { funnel: number; loss: number } {
   return { funnel: fCnt, loss: lCnt };
 }
 
-// ---------- 3. dm_calls_coverage и dm_sources ----------
 function buildCallsAndSources(fp: string): { callsCov: number; sources: number } {
   const t0 = Date.now();
   db.transaction(() => {
     db.prepare('DELETE FROM dm_calls_coverage').run();
     db.prepare(`
       INSERT INTO dm_calls_coverage (
-        date, manager_id, base_id, source_id, total_calls, outgoing_calls, assigned_calls
+        date, manager_id, department_id, base_id, source_id, total_calls, outgoing_calls, assigned_calls
       )
       SELECT
         COALESCE(${localDate('c.started_at')}, '') as d_date,
         COALESCE(c.manager_id, 0),
-        COALESCE(c.base_id, l.base_id, d.base_id, 0),
+        COALESCE(u.department_id, 0),
+        COALESCE(l.base_id, CASE WHEN d.base_source IN ('own_segment', 'lead') THEN d.base_id END, c.base_id, 0),
         COALESCE(NULLIF(l.source_id, ''), NULLIF(d.source_id, ''), ''),
         COUNT(c.id),
         SUM(CASE WHEN c.direction = 'outgoing' THEN 1 ELSE 0 END),
         SUM(CASE WHEN c.base_id IS NOT NULL OR l.bitrix_lead_id IS NOT NULL OR d.bitrix_deal_id IS NOT NULL THEN 1 ELSE 0 END)
       FROM calls c
+      LEFT JOIN users u ON c.manager_id = u.bitrix_id
       LEFT JOIN leads l ON l.bitrix_lead_id = c.primary_lead_id
       LEFT JOIN deals d ON d.bitrix_deal_id = c.primary_deal_id
       GROUP BY d_date, COALESCE(c.manager_id, 0),
-               COALESCE(c.base_id, l.base_id, d.base_id, 0),
+               COALESCE(l.base_id, CASE WHEN d.base_source IN ('own_segment', 'lead') THEN d.base_id END, c.base_id, 0),
                COALESCE(NULLIF(l.source_id, ''), NULLIF(d.source_id, ''), '')
     `).run();
   })();
@@ -632,7 +686,6 @@ function buildCallsAndSources(fp: string): { callsCov: number; sources: number }
   return { callsCov: ccCnt, sources: srcRows.length };
 }
 
-// ---------- 4. Звезда компаний: dm_company_profile + dm_company_deals_fact ----------
 function buildCompaniesMart(fp: string): { profile: number; facts: number } {
   const t0 = Date.now();
   const TM = tmDealSql('d');
@@ -680,11 +733,11 @@ function buildCompaniesMart(fp: string): { profile: number; facts: number } {
       SELECT
         ${localDate('d.created_at')} as d_date,
         COALESCE(d.manager_id, 0),
-        COALESCE(u.department_id, 0),
+        COALESCE(u_tm.department_id, u.department_id, 0),
         COALESCE(d.category_id, 0),
-        COALESCE(d.base_id, l.base_id, 0),
+        ${EXACT_DEAL_BASE} as eff_base,
         COALESCE(d.source_id, ''),
-        CASE WHEN ${TM} THEN 1 ELSE 0 END as eff_is_tm,
+        CASE WHEN ${TM} OR d.tm_manager_id IS NOT NULL OR d.base_source IN ('own_segment', 'lead') THEN 1 ELSE 0 END as eff_is_tm,
         COALESCE(NULLIF(d.okved, ''), c.okved, '') as eff_okved,
         CASE WHEN d.is_cross_sale = 1 THEN 1 ELSE 0 END as eff_cross,
         COALESCE(NULLIF(d.inn, ''), d.company_title) as company_key,
@@ -695,10 +748,11 @@ function buildCompaniesMart(fp: string): { profile: number; facts: number } {
       FROM deals d
       LEFT JOIN leads l ON d.lead_id = l.bitrix_lead_id
       LEFT JOIN users u ON d.manager_id = u.bitrix_id
+      LEFT JOIN users u_tm ON COALESCE(d.tm_manager_id, l.manager_id) = u_tm.bitrix_id
       LEFT JOIN companies c ON c.inn = d.inn
       WHERE d.created_at IS NOT NULL AND (d.company_title IS NOT NULL OR (d.inn IS NOT NULL AND d.inn <> ''))
-      GROUP BY d_date, COALESCE(d.manager_id, 0), COALESCE(u.department_id, 0),
-               COALESCE(d.category_id, 0), COALESCE(d.base_id, l.base_id, 0),
+      GROUP BY d_date, COALESCE(d.manager_id, 0), COALESCE(u_tm.department_id, u.department_id, 0),
+               COALESCE(d.category_id, 0), eff_base,
                COALESCE(d.source_id, ''), eff_is_tm, eff_okved, eff_cross, company_key
     `).run();
   })();
@@ -711,15 +765,16 @@ function buildCompaniesMart(fp: string): { profile: number; facts: number } {
   return { profile: pCnt, facts: fCnt };
 }
 
-// ---------- 5. dm_products_mart и dm_lead_products_mart ----------
 async function buildProductsMart(fp: string): Promise<{ products: number; leadProducts: number }> {
   const t0 = Date.now();
   const TM = tmDealSql('d');
 
   const productsRows = db.prepare('SELECT id, bitrix_id, name, product_group FROM products').all() as any[];
+  const byId = new Map<number, any>();
   const byBitrixId = new Map<number, any>();
   const byNormName = new Map<string, any>();
   for (const p of productsRows) {
+    byId.set(Number(p.id), p);
     if (p.bitrix_id != null && !byBitrixId.has(Number(p.bitrix_id))) byBitrixId.set(Number(p.bitrix_id), p);
     const nn = normName(p.name);
     if (nn && !byNormName.has(nn)) byNormName.set(nn, p);
@@ -749,7 +804,7 @@ async function buildProductsMart(fp: string): Promise<{ products: number; leadPr
     slice: { date: string; mgr: number; dept: number; cat: number; base: number; src: string; tm: number; okved: string; cross: number },
     group: string, prodName: string, dealId: number, stageSem: string | null, qty: number, sum: number
   ) => {
-    const key = `${level}|${slice.date}|${slice.mgr}|${slice.cat}|${slice.base}|${slice.src}|${slice.tm}|${slice.okved}|${slice.cross}|${getNorm(group)}|${level === 'tariff' ? getNorm(prodName) : ''}`;
+    const key = `${level}|${slice.date}|${slice.mgr}|${slice.dept}|${slice.cat}|${slice.base}|${slice.src}|${slice.tm}|${slice.okved}|${slice.cross}|${getNorm(group)}|${level === 'tariff' ? getNorm(prodName) : ''}`;
     let it = aggMap.get(key);
     if (!it) {
       it = {
@@ -773,20 +828,21 @@ async function buildProductsMart(fp: string): Promise<{ products: number; leadPr
     SELECT
       dp.bitrix_product_id, dp.product_name, dp.product_group, dp.quantity, dp.sum, dp.is_cross_sale,
       d.bitrix_deal_id, d.stage_semantic, d.product_tariffs,
-      ${localDate('d.created_at')} as d_date,
-      COALESCE(d.manager_id, 0) as mgr,
-      COALESCE(u.department_id, 0) as dept,
+      ${localDate('COALESCE(d.stage_changed_at, d.created_at)')} as d_date,
+      COALESCE(d.tm_manager_id, l.manager_id, d.manager_id, 0) as mgr,
+      COALESCE(u_tm.department_id, u.department_id, 0) as dept,
       COALESCE(d.category_id, 0) as cat,
-      COALESCE(d.base_id, l.base_id, 0) as base_id,
+      ${EXACT_DEAL_BASE} as base_id,
       COALESCE(d.source_id, '') as src,
-      CASE WHEN ${TM} THEN 1 ELSE 0 END as is_tm,
+      CASE WHEN ${TM} OR d.tm_manager_id IS NOT NULL OR d.base_source IN ('own_segment', 'lead') THEN 1 ELSE 0 END as is_tm,
       COALESCE(NULLIF(d.okved, ''), c.okved, '') as okved
     FROM deal_products dp
     JOIN deals d ON d.bitrix_deal_id = dp.bitrix_deal_id
     LEFT JOIN leads l ON d.lead_id = l.bitrix_lead_id
     LEFT JOIN users u ON d.manager_id = u.bitrix_id
+    LEFT JOIN users u_tm ON COALESCE(d.tm_manager_id, l.manager_id) = u_tm.bitrix_id
     LEFT JOIN companies c ON c.inn = d.inn
-    WHERE d.amount > 0 AND d.created_at IS NOT NULL
+    WHERE d.amount > 0 AND COALESCE(d.stage_changed_at, d.created_at) IS NOT NULL
   `).all() as any[];
 
   const dealTariffCache = new Map<number, Map<string, string>>();
@@ -811,10 +867,11 @@ async function buildProductsMart(fp: string): Promise<{ products: number; leadPr
     const rawName = String(r.product_name || 'Без названия').trim();
     if (!matched) matched = byNormName.get(getNorm(rawName));
     const displayName = matched ? matched.name : rawName;
-    const grp = String(r.product_group || '').trim()
+    const rawGrp = String(r.product_group || '').trim()
       || String(matched?.product_group || '').trim()
       || groupFromTariffs(did, r.product_tariffs, rawName)
-      || 'Без группы';
+      || '';
+    const grp = normalizeProductGroup(rawGrp, displayName);
 
     const slice = {
       date: r.d_date || '', mgr: Number(r.mgr) || 0, dept: Number(r.dept) || 0,
@@ -831,41 +888,50 @@ async function buildProductsMart(fp: string): Promise<{ products: number; leadPr
 
   const fbRows = db.prepare(`
     SELECT
-      d.bitrix_deal_id, d.stage_semantic, d.amount, d.product_tariffs, d.product_field, d.is_cross_sale,
-      ${localDate('d.created_at')} as d_date,
-      COALESCE(d.manager_id, 0) as mgr,
-      COALESCE(u.department_id, 0) as dept,
+      d.bitrix_deal_id, d.stage_semantic, d.amount, d.product_tariffs, d.product_field,
+      d.product_id, d.actual_product_id, d.is_cross_sale,
+      ${localDate('COALESCE(d.stage_changed_at, d.created_at)')} as d_date,
+      COALESCE(d.tm_manager_id, l.manager_id, d.manager_id, 0) as mgr,
+      COALESCE(u_tm.department_id, u.department_id, 0) as dept,
       COALESCE(d.category_id, 0) as cat,
-      COALESCE(d.base_id, l.base_id, 0) as base_id,
+      ${EXACT_DEAL_BASE} as base_id,
       COALESCE(d.source_id, '') as src,
-      CASE WHEN ${TM} THEN 1 ELSE 0 END as is_tm,
+      CASE WHEN ${TM} OR d.tm_manager_id IS NOT NULL OR d.base_source IN ('own_segment', 'lead') THEN 1 ELSE 0 END as is_tm,
       COALESCE(NULLIF(d.okved, ''), c.okved, '') as okved
     FROM deals d
     LEFT JOIN leads l ON d.lead_id = l.bitrix_lead_id
     LEFT JOIN users u ON d.manager_id = u.bitrix_id
+    LEFT JOIN users u_tm ON COALESCE(d.tm_manager_id, l.manager_id) = u_tm.bitrix_id
     LEFT JOIN companies c ON c.inn = d.inn
-    WHERE d.amount > 0 AND d.created_at IS NOT NULL
-      AND (d.product_tariffs IS NOT NULL OR (d.product_field IS NOT NULL AND d.product_field <> ''))
+    WHERE d.amount > 0 AND COALESCE(d.stage_changed_at, d.created_at) IS NOT NULL
+      AND (d.product_tariffs IS NOT NULL OR (d.product_field IS NOT NULL AND d.product_field <> '') OR d.product_id IS NOT NULL OR d.actual_product_id IS NOT NULL)
   `).all() as any[];
 
   for (let i = 0; i < fbRows.length; i++) {
     const fd = fbRows[i];
     const did = Number(fd.bitrix_deal_id);
     if (!dealsWithRows.has(did)) {
+      const slice = {
+        date: fd.d_date || '', mgr: Number(fd.mgr) || 0, dept: Number(fd.dept) || 0,
+        cat: Number(fd.cat) || 0, base: Number(fd.base_id) || 0, src: String(fd.src || ''),
+        tm: fd.is_tm ? 1 : 0, okved: String(fd.okved || ''), cross: fd.is_cross_sale === 1 ? 1 : 0
+      };
       const pairs = parseProductTariffs(fd.product_tariffs, fd.product_field);
       if (pairs.length) {
         const share = (Number(fd.amount) || 0) / pairs.length;
-        const slice = {
-          date: fd.d_date || '', mgr: Number(fd.mgr) || 0, dept: Number(fd.dept) || 0,
-          cat: Number(fd.cat) || 0, base: Number(fd.base_id) || 0, src: String(fd.src || ''),
-          tm: fd.is_tm ? 1 : 0, okved: String(fd.okved || ''), cross: fd.is_cross_sale === 1 ? 1 : 0
-        };
         for (const pair of pairs) {
           const matched = byNormName.get(getNorm(pair.tariff));
           const displayName = matched ? matched.name : pair.tariff;
-          const grp = pair.group || String(matched?.product_group || '').trim() || 'Без группы';
+          const grp = normalizeProductGroup(pair.group || matched?.product_group, displayName);
           addEntry('group', slice, grp, '', did, fd.stage_semantic, 1, share);
           addEntry('tariff', slice, grp, displayName, did, fd.stage_semantic, 1, share);
+        }
+      } else {
+        const prodObj = byId.get(Number(fd.actual_product_id || fd.product_id || 0));
+        if (prodObj) {
+          const grp = normalizeProductGroup(prodObj.product_group, prodObj.name);
+          addEntry('group', slice, grp, '', did, fd.stage_semantic, 1, Number(fd.amount) || 0);
+          addEntry('tariff', slice, grp, prodObj.name, did, fd.stage_semantic, 1, Number(fd.amount) || 0);
         }
       }
     }
@@ -898,14 +964,14 @@ async function buildProductsMart(fp: string): Promise<{ products: number; leadPr
   const t1 = Date.now();
   const leadRows = db.prepare(`
     SELECT
-      l.bitrix_lead_id, l.is_quality, l.product_tariffs, l.product_field,
+      l.bitrix_lead_id, l.is_quality, l.product_tariffs, l.product_field, l.product_id,
       ${localDate('l.created_at')} as d_date,
       COALESCE(l.manager_id, 0) as mgr,
       COALESCE(l.base_id, 0) as base_id,
       COALESCE(l.source_id, '') as src
     FROM leads l
     WHERE l.created_at IS NOT NULL
-      AND (l.product_tariffs IS NOT NULL OR (l.product_field IS NOT NULL AND l.product_field <> ''))
+      AND (l.product_tariffs IS NOT NULL OR (l.product_field IS NOT NULL AND l.product_field <> '') OR l.product_id IS NOT NULL)
   `).all() as any[];
 
   const leadAgg = new Map<string, {
@@ -916,8 +982,15 @@ async function buildProductsMart(fp: string): Promise<{ products: number; leadPr
   for (let i = 0; i < leadRows.length; i++) {
     const lr = leadRows[i];
     const pairs = parseProductTariffs(lr.product_tariffs, lr.product_field);
+    const items: Array<{ group: string; tariff: string }> = pairs.length
+      ? pairs.map(p => ({ group: normalizeProductGroup(p.group, p.tariff), tariff: p.tariff }))
+      : (() => {
+          const po = byId.get(Number(lr.product_id || 0));
+          return po ? [{ group: normalizeProductGroup(po.product_group, po.name), tariff: po.name }] : [];
+        })();
+
     const seenPairs = new Set<string>();
-    for (const pair of pairs) {
+    for (const pair of items) {
       const pSig = `${getNorm(pair.group)}|${getNorm(pair.tariff)}`;
       if (!pair.group || seenPairs.has(pSig)) continue;
       seenPairs.add(pSig);
@@ -954,42 +1027,81 @@ async function buildProductsMart(fp: string): Promise<{ products: number; leadPr
   return { products: prodCnt, leadProducts: lpCnt };
 }
 
-// ---------- 6. dm_refusals ----------
-function buildRefusalsMart(fp: string): number {
+async function buildRefusalsMart(fp: string): Promise<number> {
   const t0 = Date.now();
+  const rows = db.prepare(`
+    SELECT
+      ${localDate('l.created_at')} as d_date,
+      COALESCE(l.manager_id, 0) as mgr,
+      COALESCE(u.department_id, 0) as dept,
+      COALESCE(l.base_id, 0) as base_id,
+      COALESCE(l.product_id, b.main_product_id, 0) as prod_id,
+      COALESCE(p.product_group, '') as p_group,
+      COALESCE(p.name, '') as p_name,
+      l.product_tariffs, l.product_field,
+      COALESCE(l.source_id, '') as src,
+      COALESCE(c.okved, '') as okved,
+      COALESCE(l.refusal_reason_id, 0) as reason_id,
+      COALESCE(r.name, '') as reason_name,
+      l.status_semantic
+    FROM leads l
+    LEFT JOIN refusal_reasons r ON l.refusal_reason_id = r.id
+    LEFT JOIN bases b ON l.base_id = b.id
+    LEFT JOIN products p ON p.id = COALESCE(l.product_id, b.main_product_id)
+    LEFT JOIN users u ON l.manager_id = u.bitrix_id
+    LEFT JOIN companies c ON c.inn = l.inn
+    WHERE l.created_at IS NOT NULL
+      AND (l.refusal_reason_id IS NOT NULL OR l.status_semantic = 'F')
+  `).all() as any[];
+
+  const agg = new Map<string, {
+    date: string; mgr: number; dept: number; base: number; prod: number; pg: string;
+    src: string; okved: string; reasonId: number; reasonName: string; refCnt: number; silCnt: number;
+  }>();
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    let pg = '';
+    const pairs = parseProductTariffs(r.product_tariffs, r.product_field);
+    if (pairs.length) pg = normalizeProductGroup(pairs[0].group, pairs[0].tariff);
+    else if (r.p_group || r.p_name) pg = normalizeProductGroup(r.p_group, r.p_name);
+    else pg = 'Без продукта';
+
+    const key = `${r.d_date}|${r.mgr}|${r.dept}|${r.base_id}|${r.prod_id}|${pg}|${r.src}|${r.okved}|${r.reason_id}`;
+    let it = agg.get(key);
+    if (!it) {
+      it = {
+        date: r.d_date || '', mgr: Number(r.mgr) || 0, dept: Number(r.dept) || 0,
+        base: Number(r.base_id) || 0, prod: Number(r.prod_id) || 0, pg,
+        src: String(r.src || ''), okved: String(r.okved || ''),
+        reasonId: Number(r.reason_id) || 0, reasonName: String(r.reason_name || ''),
+        refCnt: 0, silCnt: 0
+      };
+      agg.set(key, it);
+    }
+    if (r.reason_id > 0) it.refCnt += 1;
+    else if (r.status_semantic === 'F') it.silCnt += 1;
+    if ((i + 1) % CHUNK_SIZE === 0) await yieldLoop();
+  }
+
+  const ins = db.prepare(`
+    INSERT INTO dm_refusals (
+      date, manager_id, department_id, base_id, product_id, product_group,
+      source_id, okved, reason_id, reason_name, refusals_count, silent_count
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
   db.transaction(() => {
     db.prepare('DELETE FROM dm_refusals').run();
-    db.prepare(`
-      INSERT INTO dm_refusals (
-        date, manager_id, department_id, base_id, product_id, source_id, okved,
-        reason_id, reason_name, refusals_count, silent_count
-      )
-      SELECT
-        ${localDate('l.created_at')} as d_date,
-        COALESCE(l.manager_id, 0),
-        COALESCE(u.department_id, 0),
-        COALESCE(l.base_id, 0),
-        COALESCE(b.main_product_id, 0),
-        COALESCE(l.source_id, ''),
-        COALESCE(c.okved, ''),
-        COALESCE(l.refusal_reason_id, 0),
-        COALESCE(r.name, ''),
-        SUM(CASE WHEN l.refusal_reason_id IS NOT NULL THEN 1 ELSE 0 END),
-        SUM(CASE WHEN l.refusal_reason_id IS NULL AND l.status_semantic = 'F' THEN 1 ELSE 0 END)
-      FROM leads l
-      LEFT JOIN refusal_reasons r ON l.refusal_reason_id = r.id
-      LEFT JOIN bases b ON l.base_id = b.id
-      LEFT JOIN users u ON l.manager_id = u.bitrix_id
-      LEFT JOIN companies c ON c.inn = l.inn
-      WHERE l.created_at IS NOT NULL
-        AND (l.refusal_reason_id IS NOT NULL OR l.status_semantic = 'F')
-      GROUP BY d_date, COALESCE(l.manager_id, 0), COALESCE(u.department_id, 0),
-               COALESCE(l.base_id, 0), COALESCE(b.main_product_id, 0),
-               COALESCE(l.source_id, ''), COALESCE(c.okved, ''), COALESCE(l.refusal_reason_id, 0)
-    `).run();
+    for (const it of agg.values()) {
+      ins.run(
+        it.date, it.mgr, it.dept, it.base, it.prod, it.pg,
+        it.src, it.okved, it.reasonId, it.reasonName, it.refCnt, it.silCnt
+      );
+    }
   })();
 
-  const cnt = (db.prepare('SELECT COUNT(*) c FROM dm_refusals').get() as any)?.c || 0;
+  const cnt = agg.size;
+  agg.clear();
   writeMeta('dm_refusals', cnt, Date.now() - t0, fp);
   return cnt;
 }
@@ -998,6 +1110,13 @@ function buildIssuesCache(fp: string): number {
   const t0 = Date.now();
   const IMP = importStatusSql('status_id');
   const details: any = {
+    dealsNoProduct: db.prepare(`SELECT bitrix_deal_id as id, created_at, amount FROM deals
+      WHERE amount > 0
+        AND product_id IS NULL AND actual_product_id IS NULL
+        AND (product_field IS NULL OR TRIM(product_field) = '')
+        AND (product_tariffs IS NULL OR product_tariffs = '[]')
+        AND (products_list IS NULL OR products_list = '')
+      ORDER BY amount DESC LIMIT 50`).all(),
     noBase: db.prepare(`SELECT bitrix_lead_id as id, created_at, manager_id FROM leads WHERE base_id IS NULL AND NOT ${IMP} LIMIT 50`).all(),
     noManager: db.prepare('SELECT bitrix_lead_id as id, created_at FROM leads WHERE manager_id IS NULL LIMIT 50').all(),
     dealsNoInn: db.prepare("SELECT bitrix_deal_id as id, created_at, amount FROM deals WHERE (inn IS NULL OR inn = '') AND amount > 0 LIMIT 50").all(),
@@ -1037,7 +1156,6 @@ function buildIssuesCache(fp: string): number {
   return total;
 }
 
-// ---------- Общий цикл пересчёта витрины ----------
 export async function refreshDatamart(trigger = 'schedule', force = false): Promise<{
   skipped?: boolean;
   duration_ms: number;
@@ -1065,13 +1183,13 @@ export async function refreshDatamart(trigger = 'schedule', force = false): Prom
     await yieldLoop();
     const { profile, facts } = buildCompaniesMart(fp);
     await yieldLoop();
-    const refusals = buildRefusalsMart(fp);
+    const refusals = await buildRefusalsMart(fp);
     await yieldLoop();
     const { products, leadProducts } = await buildProductsMart(fp);
     await yieldLoop();
     const issuesTotal = buildIssuesCache(fp);
 
-    try { db.pragma('optimize'); } catch { /* ignore */ }
+    try { db.pragma('optimize'); } catch {  }
 
     const duration = Date.now() - t0;
     martState.version++;
@@ -1124,7 +1242,7 @@ export function startDatamartScheduler(): void {
   console.log(`🏛️ Витрина данных: автообновление каждые ${DATAMART_INTERVAL_MIN} мин`);
 
   const startTimer = setTimeout(() => {
-    refreshDatamart('startup', false);
+    refreshDatamart('startup', true);
     const interval = setInterval(() => {
       refreshDatamart('schedule', false);
     }, DATAMART_INTERVAL_MIN * 60000);

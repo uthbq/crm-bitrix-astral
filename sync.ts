@@ -39,7 +39,8 @@ ensureColumns('leads', {
   product_tariffs: 'TEXT',
   is_lpr_talked: 'INTEGER DEFAULT 0',
   is_lpr_interested: 'INTEGER DEFAULT 0',
-  is_callback: 'INTEGER DEFAULT 0'
+  is_callback: 'INTEGER DEFAULT 0',
+  is_dumping: 'INTEGER DEFAULT 0'
 });
 db.exec(`CREATE INDEX IF NOT EXISTS idx_deals_products_retry ON deals(products_retry_at);`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_deal_products_group ON deal_products(product_group);`);
@@ -170,7 +171,7 @@ function createFieldOptionResolver(entity: 'lead' | 'deal') {
         }
       }
       if (m.size) optMap.set(String(f.code), m);
-    } catch { /* ignore */ }
+    } catch {  }
   }
 
   return (fields: any, role: string, fallback: RegExp): string | null => {
@@ -307,7 +308,7 @@ export async function syncDealProducts(dealId: number): Promise<'complete' | 'wa
     SELECT p.id, p.name, p.bitrix_id, p.product_group
     FROM deals d
     LEFT JOIN leads l ON d.lead_id = l.bitrix_lead_id
-    LEFT JOIN bases b ON COALESCE(d.base_id, l.base_id) = b.id
+    LEFT JOIN bases b ON COALESCE(CASE WHEN d.base_source IN ('own_segment', 'lead') OR d.base_source IS NULL THEN d.base_id END, l.base_id) = b.id
     LEFT JOIN products p ON b.main_product_id = p.id
     WHERE d.bitrix_deal_id = ?
   `).get(dealId) as any;
@@ -590,12 +591,12 @@ export async function syncLeads(force: boolean = false): Promise<number> {
     const resolveProductField = createFieldOptionResolver('lead');
     const stmtLead = db.prepare(`
       INSERT INTO leads (bitrix_lead_id, inn, status_id, status_semantic, manager_id, segmentation, base_id,
-                         is_quality, is_lpr_talked, is_lpr_interested, is_callback,
+                         is_quality, is_lpr_talked, is_lpr_interested, is_callback, is_dumping,
                          refusal_reason_id, created_at, last_activity_at,
                          title, company_id, company_title, is_converted, is_return_customer,
                          status_changed_at, closed_at, source_id, source_name, region_name, city_name,
                          product_field, product_tariffs, updated_at, quality_source, segments_multiple, manager_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(bitrix_lead_id) DO UPDATE SET
         inn = COALESCE(excluded.inn, leads.inn),
         status_id = excluded.status_id, status_semantic = excluded.status_semantic,
@@ -605,6 +606,7 @@ export async function syncLeads(force: boolean = false): Promise<number> {
         is_lpr_talked = excluded.is_lpr_talked,
         is_lpr_interested = excluded.is_lpr_interested,
         is_callback = excluded.is_callback,
+        is_dumping = excluded.is_dumping,
         refusal_reason_id = COALESCE(excluded.refusal_reason_id, leads.refusal_reason_id),
         last_activity_at = excluded.last_activity_at,
         title = excluded.title, company_id = excluded.company_id, company_title = excluded.company_title,
@@ -636,6 +638,7 @@ export async function syncLeads(force: boolean = false): Promise<number> {
           const isLprTalked = resolveLeadFlag(lead, 'lead_talked');
           const isLprInterested = resolveLeadFlag(lead, 'lead_lpr_interested');
           const isCallback = resolveLeadFlag(lead, 'lead_callback', /перезвон|callback/i);
+          const isDumping = resolveLeadFlag(lead, 'lead_dumping', /демпинг/i);
 
           const segmentsArr = Array.isArray(lead.segments) ? lead.segments : [];
           const segmentsStr = segmentsArr.length ? JSON.stringify(segmentsArr) : null;
@@ -663,7 +666,7 @@ export async function syncLeads(force: boolean = false): Promise<number> {
           const info = stmtLead.run(
             lead.id, normalizeInn(lead.inn), statusId, statusSemantic,
             lead.assignedById ?? null, segmentsStr, baseId,
-            quality.isQuality, isLprTalked, isLprInterested, isCallback,
+            quality.isQuality, isLprTalked, isLprInterested, isCallback, isDumping,
             refusalReasonId, lead.createdAt ?? null, lastActivity,
             lead.title ?? null, lead.companyId ?? null, lead.companyTitle ?? null,
             lead.isConverted ? 1 : 0, lead.isReturnCustomer ? 1 : 0,
@@ -993,13 +996,15 @@ export async function autoSyncUsers(): Promise<void> {
 export function calculateDailyStats(): void {
   const IMP = importStatusSql('l.status_id');
   const PAY = paymentStageSql('d');
+  const EXACT_BASE = `COALESCE(CASE WHEN d.base_source IN ('own_segment', 'lead') OR d.base_source IS NULL THEN d.base_id END, l.base_id, 0)`;
+
   db.transaction(() => {
     db.prepare('DELETE FROM daily_stats').run();
 
     db.prepare(`
       INSERT INTO daily_stats (date, manager_id, base_id, product_id, work_type, total_calls, valid_conversations)
       SELECT ${localDate('c.started_at')}, c.manager_id,
-        COALESCE(c.base_id, l.base_id, dd.base_id, l2.base_id, 0),
+        COALESCE(l.base_id, CASE WHEN dd.base_source IN ('own_segment', 'lead') THEN dd.base_id END, l2.base_id, c.base_id, 0),
         COALESCE(b.main_product_id, 0), 'primary',
         COUNT(c.id),
         SUM(CASE WHEN c.duration_seconds >= (
@@ -1011,10 +1016,11 @@ export function calculateDailyStats(): void {
       LEFT JOIN leads l ON l.bitrix_lead_id = COALESCE(c.primary_lead_id, CASE WHEN c.owner_type = 'lead' THEN c.owner_id END)
       LEFT JOIN deals dd ON dd.bitrix_deal_id = COALESCE(c.primary_deal_id, CASE WHEN c.owner_type = 'deal' THEN c.owner_id END)
       LEFT JOIN leads l2 ON dd.lead_id = l2.bitrix_lead_id
-      LEFT JOIN bases b ON b.id = COALESCE(c.base_id, l.base_id, dd.base_id, l2.base_id, 0)
+      LEFT JOIN bases b ON b.id = COALESCE(l.base_id, CASE WHEN dd.base_source IN ('own_segment', 'lead') THEN dd.base_id END, l2.base_id, c.base_id, 0)
       WHERE c.manager_id IS NOT NULL AND c.direction = 'outgoing' AND c.started_at IS NOT NULL
       GROUP BY ${localDate('c.started_at')}, c.manager_id,
-               COALESCE(c.base_id, l.base_id, dd.base_id, l2.base_id, 0), COALESCE(b.main_product_id, 0)
+               COALESCE(l.base_id, CASE WHEN dd.base_source IN ('own_segment', 'lead') THEN dd.base_id END, l2.base_id, c.base_id, 0),
+               COALESCE(b.main_product_id, 0)
     `).run();
 
     db.prepare(`
@@ -1035,20 +1041,20 @@ export function calculateDailyStats(): void {
 
     db.prepare(`
       INSERT INTO daily_stats (date, manager_id, base_id, product_id, work_type, paid_deals, amount_sum)
-      SELECT ${localDate('d.created_at')},
+      SELECT ${localDate('COALESCE(d.stage_changed_at, d.created_at)')},
         COALESCE(d.tm_manager_id, l.manager_id, d.manager_id),
-        COALESCE(d.base_id, l.base_id, 0),
+        ${EXACT_BASE},
         COALESCE(d.actual_product_id, d.product_id, b.main_product_id, 0), 'primary',
         COUNT(d.id), SUM(d.amount)
       FROM deals d
       LEFT JOIN leads l ON d.lead_id = l.bitrix_lead_id
-      LEFT JOIN bases b ON b.id = COALESCE(d.base_id, l.base_id)
+      LEFT JOIN bases b ON b.id = ${EXACT_BASE}
       WHERE COALESCE(d.tm_manager_id, l.manager_id, d.manager_id) IS NOT NULL
-        AND d.created_at IS NOT NULL
+        AND COALESCE(d.stage_changed_at, d.created_at) IS NOT NULL
         AND ${PAY}
-      GROUP BY ${localDate('d.created_at')},
+      GROUP BY ${localDate('COALESCE(d.stage_changed_at, d.created_at)')},
                COALESCE(d.tm_manager_id, l.manager_id, d.manager_id),
-               COALESCE(d.base_id, l.base_id, 0),
+               ${EXACT_BASE},
                COALESCE(d.actual_product_id, d.product_id, b.main_product_id, 0)
       ON CONFLICT(date, manager_id, base_id, product_id, work_type) DO UPDATE SET
         paid_deals = excluded.paid_deals, amount_sum = excluded.amount_sum

@@ -3,7 +3,7 @@
         <div class="header-row">
             <div>
                 <h2 style="margin: 0; color: #2c3e50;">Сводка по компании</h2>
-                <p class="subtitle">Звонки, лиды, оплаты, базы, источники ТМ, товарные группы и тарифы, ОКВЭД и качество данных</p>
+                <p class="subtitle">Звонки, лиды, оплаты, базы, источники ТМ, продукты и тарифы, ОКВЭД, отказы по конкурентам и качество данных</p>
             </div>
             <div class="header-actions">
                 <button @click="showSettings = !showSettings" class="btn-settings">⚙️ Портал</button>
@@ -23,7 +23,6 @@
             <small class="settings-hint">Хранится в браузере, отдельно от адреса Chatium API.</small>
         </div>
 
-        -- СТАТУС СИНХРОНИЗАЦИИ И ВИТРИНЫ ДАННЫХ -->
         <div class="status-stack">
             <div v-if="syncStatus" class="sync-bar" :class="{ warn: syncStatus.incomplete }">
                 <span>Синхронизация сделок: <strong>{{ formatTs(dealsSyncTs) }}</strong></span>
@@ -95,7 +94,7 @@
         </div>
 
         <div class="filters-card">
-            <div class="filter-group" style="max-width: 190px;">
+            <div class="filter-group" style="max-width: 185px;">
                 <label>Период</label>
                 <select v-model="filters.period" @change="loadAnalytics" class="filter-input">
                     <option value="all">За всё время</option>
@@ -107,13 +106,21 @@
                     <option value="exact_month">Выбрать месяц</option>
                 </select>
             </div>
-            <div v-if="filters.period === 'day'" class="filter-group" style="max-width: 170px;">
+            <div v-if="filters.period === 'day'" class="filter-group" style="max-width: 165px;">
                 <label>Дата</label>
                 <input type="date" v-model="filters.customDate" @change="loadAnalytics" class="filter-input picker-highlight" />
             </div>
-            <div v-if="filters.period === 'exact_month'" class="filter-group" style="max-width: 170px;">
+            <div v-if="filters.period === 'exact_month'" class="filter-group" style="max-width: 165px;">
                 <label>Месяц</label>
                 <input type="month" v-model="filters.customMonth" @change="loadAnalytics" class="filter-input picker-highlight" />
+            </div>
+            <div class="filter-group">
+                <label>Отдел</label>
+                <select v-model="filters.department_id" @change="loadAnalytics" class="filter-input">
+                    <option value="TM_ALL">★ Весь ТМ (Корп + Масс)</option>
+                    <option value="">Все отделы (вкл. ОП)</option>
+                    <option v-for="d in departmentsList" :key="d.id" :value="d.id">{{ d.name }}</option>
+                </select>
             </div>
             <div class="filter-group">
                 <label>Источник</label>
@@ -140,7 +147,9 @@
                 <label>Менеджер</label>
                 <select v-model="filters.manager_id" @change="loadAnalytics" class="filter-input">
                     <option value="">Все менеджеры</option>
-                    <option v-for="m in managersList" :key="m.id" :value="m.bitrix_id">{{ m.login }}</option>
+                    <option v-for="m in visibleManagersSelect" :key="m.id" :value="m.bitrix_id">
+                        {{ m.login }}<template v-if="m.department_name"> — {{ m.department_name }}</template>
+                    </option>
                 </select>
             </div>
             <div class="filter-group">
@@ -159,7 +168,7 @@
                     </option>
                 </select>
             </div>
-            <div class="filter-group" style="max-width: 175px;">
+            <div class="filter-group" style="max-width: 170px;">
                 <label> </label>
                 <label class="tm-checkbox">
                     <input type="checkbox" v-model="filters.onlyTm" @change="loadAnalytics" />
@@ -180,7 +189,7 @@
                     <span style="font-size: 24px;">⚠️</span>
                     <div>
                         <h4 style="margin: 0; color: #c0392b;">Проблемы качества данных ({{ dataIssues.total }})</h4>
-                        <p class="issues-sub">ИНН, ОКВЭД, база, ответственный, расхождение продукта и товаров, неоднозначные связи, звонки без карточки, квалификация.</p>
+                        <p class="issues-sub">Сделки без продукта, ИНН, ОКВЭД, база, ответственный, расхождение продукта и товаров, неоднозначные связи, звонки без карточки, квалификация.</p>
                     </div>
                 </div>
                 <button @click="showIssuesModal = true" class="btn-issues">Посмотреть детали</button>
@@ -247,7 +256,7 @@
             <div class="split-row">
                 <div class="card" style="flex: 1; border-left: 4px solid #3498db;">
                     <h3>💎 Кач. лиды по продуктам баз</h3>
-                    <div class="table-responsive">
+                    <div class="table-responsive scroll-320">
                         <table class="data-table">
                             <thead><tr><th>Продукт</th><th style="text-align: right;">Кач. лидов</th></tr></thead>
                             <tbody>
@@ -261,26 +270,38 @@
                     </div>
                 </div>
                 <div class="card" style="flex: 1; border-left: 4px solid #f39c12;">
-                    <h3>📞 Связь звонков с карточками</h3>
-                    <div class="conn-row"><span>Сопоставлено с лидом/сделкой/базой:</span><strong style="color:#27ae60;">{{ callsConnectionStats.assigned_calls || 0 }}</strong></div>
-                    <div class="conn-row"><span>Несопоставленные (без владельца и сегмента):</span><strong style="color:#e74c3c;">{{ callsConnectionStats.unassigned_calls || 0 }}</strong></div>
+                    <h3>📞 Связь звонков с карточками Б24</h3>
+                    <div class="conn-row"><span>Звонки с привязкой к лиду / сделке / базе:</span><strong style="color:#27ae60;">{{ callsConnectionStats.assigned_calls || 0 }}</strong></div>
+                    <div class="conn-row">
+                        <span>Звонки без привязанной карточки (лида / сделки):</span>
+                        <strong style="color:#e74c3c;">
+                            <span class="drilldown-link" @click="showIssuesModal = true" title="Открыть примеры в проверке качества данных">
+                                {{ callsConnectionStats.unassigned_calls || 0 }}
+                            </span>
+                        </strong>
+                    </div>
                     <div class="conn-row"><span>Исходящие наборы:</span><strong>{{ callsConnectionStats.outgoing_calls || 0 }}</strong></div>
-                    <div class="conn-total">Всего загружено звонков: {{ callsConnectionStats.total_calls || 0 }}</div>
+                    <div class="conn-total">Всего загружено звонков за период: {{ callsConnectionStats.total_calls || 0 }}</div>
                 </div>
             </div>
 
-            <!-- ==================== ТОВАРНЫЕ ГРУППЫ -> ТАРИФЫ ==================== -->
             <div class="card" style="border-left: 4px solid #16a085;">
                 <div class="card-head">
                     <div>
-                        <h3 style="margin: 0;">📦 Продажи по товарным группам и тарифам</h3>
-                        <span class="hint" style="margin-left: 0;">клик по товарной группе раскрывает тарифы; клик по цифрам открывает сделки</span>
+                        <h3 style="margin: 0;">📦 Продажи по продуктам и тарифам</h3>
+                        <span class="hint" style="margin-left: 0;">верхний уровень свёрнут по продуктам (КЦР, Доки, ЭПД и др.); клик раскрывает тарифы</span>
                     </div>
                     <div class="prod-controls">
-                        <input v-model="productSearch" placeholder="Поиск группы или тарифа…" class="filter-input prod-search" />
+                        <select v-model="filters.prod_tm_mode" @change="loadAnalytics" class="filter-input prod-mode-sel">
+                            <option value="all">Срез: общие фильтры</option>
+                            <option value="source">Срез: только источник ТМ</option>
+                            <option value="segment">Срез: по сегментации ТМ</option>
+                            <option value="both">Срез: источник или сегмент ТМ</option>
+                        </select>
+                        <input v-model="productSearch" placeholder="Поиск продукта или тарифа…" class="filter-input prod-search" />
                         <div class="metric-toggle">
                             <button @click="productViewMode = 'grouped'" :class="['metric-btn teal', { active: productViewMode === 'grouped' }]">
-                                Продукт → Тарифы ({{ filteredGroups.length }})
+                                Продукты ({{ filteredGroups.length }})
                             </button>
                             <button @click="productViewMode = 'flat'" :class="['metric-btn teal', { active: productViewMode === 'flat' }]">
                                 Все тарифы ({{ filteredFlatProducts.length }})
@@ -293,11 +314,11 @@
                     </div>
                 </div>
 
-                <div v-if="productViewMode === 'grouped'" class="table-responsive scroll-420">
+                <div v-if="productViewMode === 'grouped'" class="table-responsive scroll-460">
                     <table class="data-table">
                         <thead>
                             <tr>
-                                <th>Товарная группа (Продукт) / Тариф</th>
+                                <th class="sticky-col">Продукт / Тариф</th>
                                 <th style="text-align: center;">Тарифов</th>
                                 <th style="text-align: right;">Сделок</th>
                                 <th style="text-align: right;">Кол-во</th>
@@ -312,7 +333,7 @@
                             </tr>
                             <template v-for="g in filteredGroups" :key="g.product_group">
                                 <tr class="group-row" :class="{ expanded: isGroupExpanded(g.product_group) }" @click="toggleGroup(g.product_group)">
-                                    <td class="wrap-cell">
+                                    <td class="wrap-cell sticky-col">
                                         <span class="chevron">{{ isGroupExpanded(g.product_group) ? '▼' : '▶' }}</span>
                                         <strong>{{ g.product_group }}</strong>
                                         <span v-if="g.quality_leads > 0" class="lead-mini-badge" :title="`Качественных лидов по продукту: ${g.quality_leads}`">
@@ -323,14 +344,14 @@
                                         <span class="tariff-count-badge">{{ g.tariffs_count }}</span>
                                     </td>
                                     <td style="text-align: right;">
-                                        <span class="drilldown-link" @click.stop="openDrilldown(null, null, 'all_deals', `Сделки группы: ${g.product_group}`, { product_group: g.product_group })">
+                                        <span class="drilldown-link" @click.stop="openDrilldown(null, null, 'all_deals', `Сделки продукта: ${g.product_group}`, { product_group: g.product_group })">
                                             <strong>{{ g.deals_count }}</strong>
                                         </span>
                                     </td>
                                     <td style="text-align: right;">{{ g.quantity }}</td>
                                     <td style="text-align: right; font-weight: bold;">{{ money(g.rows_amount) }} ₽</td>
                                     <td style="text-align: right; color: #27ae60; font-weight: bold;">
-                                        <span class="drilldown-link" @click.stop="openDrilldown(null, null, 'paid_deals', `Оплаты группы: ${g.product_group}`, { product_group: g.product_group })">
+                                        <span class="drilldown-link" @click.stop="openDrilldown(null, null, 'paid_deals', `Оплаты продукта: ${g.product_group}`, { product_group: g.product_group })">
                                             {{ money(g.won_amount) }} ₽
                                         </span>
                                     </td>
@@ -338,7 +359,7 @@
                                 </tr>
                                 <tr v-for="(t, tidx) in (isGroupExpanded(g.product_group) ? g.tariffs : [])"
                                     :key="`${g.product_group}-${tidx}`" class="tariff-row">
-                                    <td class="tariff-name-cell wrap-cell" :title="t.product_name">
+                                    <td class="tariff-name-cell wrap-cell sticky-col" :title="t.product_name">
                                         <span class="tariff-tree-line">↳</span>
                                         <span>{{ shortenProductName(t.product_name) }}</span>
                                     </td>
@@ -362,11 +383,11 @@
                     </table>
                 </div>
 
-                <div v-else class="table-responsive scroll-420">
+                <div v-else class="table-responsive scroll-460">
                     <table class="data-table">
                         <thead>
                             <tr>
-                                <th>Тариф / товар</th><th>Группа</th><th style="text-align: right;">Сделок</th>
+                                <th class="sticky-col">Тариф / товар</th><th>Продукт</th><th style="text-align: right;">Сделок</th>
                                 <th style="text-align: right;">Кол-во</th>
                                 <th style="text-align: right;">Сумма строк</th>
                                 <th style="text-align: right;">Оплачено (S)</th>
@@ -376,7 +397,7 @@
                         <tbody>
                             <tr v-if="filteredFlatProducts.length === 0"><td colspan="7" class="empty">Товарные позиции не загружены</td></tr>
                             <tr v-for="(p, idx) in filteredFlatProducts" :key="idx">
-                                <td class="wrap-cell" :title="p.product_name">
+                                <td class="wrap-cell sticky-col" :title="p.product_name">
                                     <span class="drilldown-link"
                                           @click="openDrilldown(null, null, 'paid_deals', `Сделки тарифа: ${shortenProductName(p.product_name)}`, { product_name: p.product_name })">
                                         <strong>{{ shortenProductName(p.product_name) }}</strong>
@@ -400,7 +421,7 @@
                     <table class="data-table">
                         <thead>
                             <tr>
-                                <th>ОКВЭД</th><th>Название</th><th>Лидов передано</th><th>Сделок</th>
+                                <th class="sticky-col">ОКВЭД</th><th>Название</th><th>Лидов передано</th><th>Сделок</th>
                                 <th>Оплачено</th><th>Конверсия</th>
                                 <th style="text-align: right;">Ср. чек</th>
                                 <th style="text-align: right;">Сумма оплат</th>
@@ -409,7 +430,7 @@
                         <tbody>
                             <tr v-if="okvedStats.length === 0"><td colspan="8" class="empty">Нет данных по ОКВЭД</td></tr>
                             <tr v-for="o in okvedStats" :key="o.okved_code">
-                                <td><span class="okved-badge">{{ o.okved_code }}</span></td>
+                                <td class="sticky-col"><span class="okved-badge">{{ o.okved_code }}</span></td>
                                 <td class="goods-cell muted" :title="o.okved_name">{{ o.okved_name || '—' }}</td>
                                 <td>{{ o.leads_transferred || 0 }}</td>
                                 <td>{{ o.deals_count }}</td>
@@ -430,7 +451,7 @@
             <div class="split-row">
                 <div class="card" style="flex: 2; border-left: 4px solid #e74c3c;">
                     <h3>🛑 Топ причин отказов <span class="hint">клик по строке — лиды причины</span></h3>
-                    <div class="table-responsive">
+                    <div class="table-responsive scroll-320">
                         <table class="data-table interactive-table">
                             <thead>
                                 <tr>
@@ -455,8 +476,8 @@
                 </div>
                 <div class="card" style="flex: 1; border-left: 4px solid #95a5a6;">
                     <h3>🤐 Топ «молчунов»</h3>
-                    <p class="card-note">Слили лид, не указав причину</p>
-                    <div class="table-responsive">
+                    <p class="card-note" style="margin: -8px 0 12px;">Слили лид, не указав причину</p>
+                    <div class="table-responsive scroll-320">
                         <table class="data-table">
                             <thead><tr><th>Менеджер</th><th style="text-align: center;">Кол-во</th></tr></thead>
                             <tbody>
@@ -471,20 +492,55 @@
                 </div>
             </div>
 
-            <div class="card">
-                <h3>🏆 Рейтинг менеджеров <span class="hint">подчёркнутые цифры открывают детализацию</span></h3>
-                <div class="table-responsive">
+            <div class="card" style="border-left: 4px solid #c0392b;">
+                <h3>⚔️ Отказы по конкурентам (Контур / СБИС / Другие) в разрезе продуктов</h3>
+                <div class="table-responsive scroll-320">
                     <table class="data-table">
                         <thead>
                             <tr>
-                                <th>Сотрудник</th><th>Звонки</th><th>Разговоры</th><th>Кач. лиды</th>
+                                <th class="sticky-col">Продукт</th>
+                                <th style="text-align: right;">Контур</th>
+                                <th style="text-align: right;">СБИС</th>
+                                <th style="text-align: right;">Другие конкуренты</th>
+                                <th style="text-align: right;">Доля конкурентов</th>
+                                <th style="text-align: right;">Прочие причины</th>
+                                <th style="text-align: right;">Всего отказов</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-if="refusalsByProduct.length === 0"><td colspan="7" class="empty">Нет отказов по продуктам за выбранный период</td></tr>
+                            <tr v-for="rp in refusalsByProduct" :key="rp.product_group">
+                                <td class="sticky-col"><strong>{{ rp.product_group }}</strong></td>
+                                <td style="text-align: right; color: #c0392b; font-weight: bold;">{{ rp.kontur || 0 }}</td>
+                                <td style="text-align: right; color: #d35400; font-weight: bold;">{{ rp.sbis || 0 }}</td>
+                                <td style="text-align: right; color: #7d3c98; font-weight: bold;">{{ rp.other_competitors || 0 }}</td>
+                                <td style="text-align: right;">
+                                    <span class="comp-share-badge">
+                                        {{ conv((rp.kontur || 0) + (rp.sbis || 0) + (rp.other_competitors || 0), rp.total_refusals) }}%
+                                    </span>
+                                </td>
+                                <td style="text-align: right;" class="muted">{{ rp.other_reasons || 0 }}</td>
+                                <td style="text-align: right; font-weight: bold;">{{ rp.total_refusals || 0 }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>🏆 Рейтинг менеджеров <span class="hint">шапка и сотрудник закреплены при прокрутке; подчёркнутые цифры открывают детализацию</span></h3>
+                <div class="table-responsive scroll-460">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th class="sticky-col">Сотрудник</th><th>Звонки</th><th>Разговоры</th><th>Кач. лиды</th>
                                 <th>Передано</th><th>Оплаты</th><th style="text-align: right;">Сумма (₽)</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-if="managers.length === 0"><td colspan="7" class="empty">Нет данных за период</td></tr>
                             <tr v-for="(m, index) in managers" :key="m.manager_id">
-                                <td>
+                                <td class="sticky-col">
                                     <div class="manager-cell">
                                         <span v-if="index < 3">{{ ['🥇','🥈','🥉'][index] }}</span>
                                         <strong>{{ m.manager_name }}</strong>
@@ -513,12 +569,12 @@
             </div>
 
             <div class="card">
-                <h3>📁 Эффективность баз <span class="hint">учитываются и сделки продажников с сегментом/источником ТМ без исходного лида</span></h3>
-                <div class="table-responsive">
+                <h3>📁 Эффективность баз <span class="hint">название базы закреплено слева; оплаты привязаны по дате закрытия и сегменту сделки/лида</span></h3>
+                <div class="table-responsive scroll-460">
                     <table class="data-table">
                         <thead>
                             <tr>
-                                <th>База</th><th>Осн. продукт</th><th>Кач. лиды</th><th>Оплаты</th>
+                                <th class="sticky-col">База</th><th>Осн. продукт</th><th>Кач. лиды</th><th>Оплаты</th>
                                 <th style="text-align: right;">Осн. продукт ₽</th>
                                 <th style="text-align: right;">Кросс ₽</th>
                                 <th style="text-align: right;" title="Сумма сделок, у которых товарные позиции ещё не загружены">Не определён ₽</th>
@@ -528,8 +584,8 @@
                         <tbody>
                             <tr v-if="bases.length === 0"><td colspan="8" class="empty">Нет данных за период</td></tr>
                             <tr v-for="b in bases" :key="b.base_id">
-                                <td><strong>{{ b.base_name }}</strong></td>
-                                <td class="muted" :title="b.main_product_name">{{ shortenProductName(b.main_product_name) }}</td>
+                                <td class="sticky-col"><strong>{{ b.base_name }}</strong></td>
+                                <td class="muted prod-short-cell" :title="b.main_product_name">{{ shortenProductName(b.main_product_name) }}</td>
                                 <td>
                                     <span class="drilldown-link" @click="openDrilldown(filters.manager_id || null, b.base_id, 'quality_leads', `Кач. лиды базы: ${b.base_name}`)">{{ b.quality_leads }}</span>
                                     <span v-html="trendHTML(b.quality_leads, prevValue(basesPrev, 'base_id', b.base_id, 'quality_leads'))"></span>
@@ -573,7 +629,7 @@
                             <table class="data-table">
                                 <thead>
                                     <tr>
-                                        <th>ID</th><th>Дата</th><th>Менеджер</th><th>База</th><th>Источник</th><th>Товары / тарифы</th>
+                                        <th>ID</th><th>Дата</th><th>Менеджер</th><th>База</th><th>Источник</th><th>Продукт / тарифы</th>
                                         <th>ОКВЭД</th><th>Компания / ИНН</th><th>Стадия</th>
                                         <th style="text-align: right;">Сумма</th>
                                     </tr>
@@ -598,7 +654,8 @@
                                         </td>
                                         <td class="goods-cell">
                                             <span v-if="item.type === 'deal'" class="drilldown-link" :title="item.products_list" @click="openProducts(item.b24_id)">
-                                                {{ formatShortList(item.products_list) }}
+                                                <strong>{{ item.product_name }}</strong>
+                                                <template v-if="item.products_list && item.products_list !== 'Не загружены'"> · {{ formatShortList(item.products_list) }}</template>
                                             </span>
                                             <span v-else :title="item.products_list">{{ formatShortList(item.products_list) }}</span>
                                             <span v-if="item.is_cross_sale" class="cross-badge">кросс</span>
@@ -705,7 +762,7 @@
                         </div>
                     </template>
                     <div v-if="dataIssues.total === 0" class="empty">Проблем не обнаружено 🎉</div>
-                    <p class="card-note">Показаны первые 50 записей каждой проверки. Список «товары не загружены» — временный: он уменьшается по мере синхронизации.</p>
+                    <p class="card-note">Показаны первые 50 записей каждой проверки. Задайте адрес портала Б24 через кнопку «⚙️ Портал», чтобы чипы открывались прямыми ссылками.</p>
                 </div>
             </div>
         </div>
@@ -764,9 +821,9 @@ const MART_LABELS: Record<string, string> = {
     dm_daily_kpi: 'Дневные KPI (звонки, лиды, оплаты)',
     dm_deals_funnel: 'Воронка сделок и срез ОКВЭД',
     dm_loss_stages: 'Стадии потерь',
-    dm_products_mart: 'Товарные группы и тарифы (сделки)',
-    dm_lead_products_mart: 'Товарные группы и тарифы (лиды)',
-    dm_refusals: 'Причины отказов и «молчуны»',
+    dm_products_mart: 'Продукты и тарифы (сделки)',
+    dm_lead_products_mart: 'Продукты и тарифы (лиды)',
+    dm_refusals: 'Причины отказов и конкуренты',
     dm_calls_coverage: 'Связь звонков с карточками',
     dm_sources: 'Справочник источников',
     dm_company_profile: 'Профили компаний',
@@ -774,25 +831,22 @@ const MART_LABELS: Record<string, string> = {
     dm_issues_cache: 'Кэш проверок качества данных'
 };
 
-const toLocalYmd = (d: Date) => {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-};
+const toLocalYmd = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const shiftLocalDays = (ymd: string, delta: number) => {
     const [y, m, d] = ymd.split('-').map(Number);
     return toLocalYmd(new Date(y, m - 1, d + delta));
 };
-
 const todayYmd = () => toLocalYmd(new Date());
 const yesterdayYmd = () => shiftLocalDays(todayYmd(), -1);
 const currentYm = () => todayYmd().slice(0, 7);
+const isTmDept = (name: any) => /(^|[\s\-_(])(тм|tm|телемаркет)/i.test(String(name || ''));
 
 const managers = ref<any[]>([]);
 const bases = ref<any[]>([]);
 const dailyStats = ref<any[]>([]);
 const refusals = ref<any[]>([]);
+const refusalsByProduct = ref<any[]>([]);
 const silentManagers = ref<any[]>([]);
 const productsStats = ref<any[]>([]);
 const salesByGroup = ref<any[]>([]);
@@ -804,6 +858,7 @@ const basesPrev = ref<any[]>([]);
 const refusalsPrev = ref<any[]>([]);
 const basesList = ref<any[]>([]);
 const managersList = ref<any[]>([]);
+const departmentsList = ref<any[]>([]);
 const productsList = ref<any[]>([]);
 const okvedList = ref<any[]>([]);
 const sourcesList = ref<any[]>([]);
@@ -829,8 +884,10 @@ const filters = reactive({
     period: 'week',
     customDate: yesterdayYmd(),
     customMonth: currentYm(),
+    department_id: 'TM_ALL' as string | number,
     source_id: '',
-    onlyTm: false,
+    onlyTm: true,
+    prod_tm_mode: 'all',
     base_id: '' as any,
     manager_id: '',
     product_id: '',
@@ -870,6 +927,18 @@ const formatShortList = (raw: any) => {
     const arr = shortenProductsList(raw);
     return arr.length ? arr.join(', ') : '—';
 };
+
+const visibleManagersSelect = computed(() => {
+    const list = managersList.value.filter(u => u.bitrix_id && !String(u.login || '').startsWith('system_bot_'));
+    if (filters.department_id === 'TM_ALL') {
+        const tm = list.filter(u => isTmDept(u.department_name));
+        return tm.length ? tm : list;
+    }
+    if (filters.department_id) {
+        return list.filter(u => String(u.department_id) === String(filters.department_id));
+    }
+    return list;
+});
 
 const isGroupExpanded = (name: string) => expandedGroups.value.includes(name);
 const toggleGroup = (name: string) => {
@@ -931,15 +1000,16 @@ const fieldMismatch = computed(() => {
 });
 
 const issueGroups = [
+    { key: 'dealsNoProduct', type: 'deal', title: 'Сделки с суммой вообще без продукта', desc: 'Пусты и поле «Продукт», и тарифы, и товарные строки. Клик открывает сделку в Б24.', fmt: (d: any) => `Сделка #${d.id} (${money(d.amount)} ₽)` },
     { key: 'dealsNoInn', type: 'deal', title: 'Оплаченные сделки без ИНН', desc: 'Невозможно связать продажу с лидами ТМ и обогатить ОКВЭД.', fmt: (d: any) => `Сделка #${d.id} (${money(d.amount)} ₽)` },
     { key: 'dealsNoOkved', type: 'deal', title: 'Оплаченные сделки без ОКВЭД', desc: 'ИНН есть, но Dadata ещё не обогатил сделку или код не найден.', fmt: (d: any) => `Сделка #${d.id} (ИНН ${d.inn || '—'})` },
     { key: 'noBase', type: 'lead', title: 'Лиды в работе без базы', desc: 'Не заполнена сегментация — лид не попадает в конверсию баз.', fmt: (l: any) => `Лид #${l.id}` },
     { key: 'noManager', type: 'lead', title: 'Лиды без ответственного', desc: 'Некому атрибутировать активность.', fmt: (l: any) => `Лид #${l.id}` },
     { key: 'productMismatch', type: 'deal', title: 'Расхождение поля «Продукт» и товаров', desc: 'Кросс определяется по товарам; поле в карточке не обновили.', fmt: (d: any) => `#${d.id}: «${d.product_field}» ≠ ${formatShortList(d.products_list)}` },
     { key: 'ambiguousInn', type: '', title: 'Неоднозначная связь по ИНН', desc: 'Сделка без прямой связи с лидом, а на ИНН несколько лидов. Выручка не распределяется автоматически.', fmt: (d: any) => `ИНН ${d.inn}: ${d.deals_count} сделок / ${d.leads_count} лидов (${money(d.amount)} ₽)` },
-    { key: 'callsNoOwner', type: '', title: 'Звонки без связи с лидом/сделкой', desc: 'Владелец — контакт, компания или не указан. В общем количестве учтены, в конверсии баз — нет.', fmt: (c: any) => `Звонок #${c.id} (${c.owner_type || 'без владельца'})` },
+    { key: 'callsNoOwner', type: '', title: 'Звонки без привязанной карточки (лида / сделки)', desc: 'Владелец — контакт, компания или не указан. В общих наборах учтены, в конверсии баз — нет.', fmt: (c: any) => `Звонок #${c.id} (${c.owner_type || 'без карточки'})` },
     { key: 'unknownQualification', type: '', title: 'Неизвестная квалификация менеджера', desc: 'Порог разговора применён по умолчанию (45 сек) — расчёт помечается как неполный.', fmt: (u: any) => u.login },
-    { key: 'dealsNoProducts', type: 'deal', title: 'Сделки с незагруженными товарами', desc: 'Временная проблема: позиции догрузятся при синхронизации. Кросс по ним не определён.', fmt: (d: any) => `Сделка #${d.id} (${money(d.amount)} ₽)` }
+    { key: 'dealsNoProducts', type: 'deal', title: 'Сделки с незагруженными товарными строками', desc: 'Детальные позиции догружаются со шлюза; пока берётся продукт из поля карточки.', fmt: (d: any) => `Сделка #${d.id} (${money(d.amount)} ₽)` }
 ];
 
 const savePortal = () => {
@@ -1009,12 +1079,14 @@ const buildBundleParams = () => {
     if (cur.end) p.append('endDate', cur.end);
     if (prev.start) p.append('prevStartDate', prev.start);
     if (prev.end) p.append('prevEndDate', prev.end);
+    if (filters.department_id) p.append('department_id', String(filters.department_id));
     if (filters.base_id) p.append('base_id', String(filters.base_id));
     if (filters.manager_id) p.append('manager_id', String(filters.manager_id));
     if (filters.product_id) p.append('product_id', String(filters.product_id));
     if (filters.okved) p.append('okved', filters.okved);
     if (filters.source_id) p.append('source_id', filters.source_id);
     if (filters.onlyTm) p.append('onlyTm', 'true');
+    if (filters.prod_tm_mode && filters.prod_tm_mode !== 'all') p.append('prod_tm_mode', filters.prod_tm_mode);
     return p;
 };
 
@@ -1076,15 +1148,16 @@ const chartOptions = {
 
 const loadLists = async () => {
     try {
-        const [b, u, p, o, s] = await Promise.all([
+        const [b, u, p, o, s, d] = await Promise.all([
             fetch(`${API}/bases`), fetch(`${API}/users`), fetch(`${API}/products`),
-            fetch(`${API}/okved`), fetch(`${API}/sources`)
+            fetch(`${API}/okved`), fetch(`${API}/sources`), fetch(`${API}/departments`)
         ]);
         if (b.ok) basesList.value = await b.json();
         if (u.ok) managersList.value = await u.json();
         if (p.ok) productsList.value = await p.json();
         if (o.ok) okvedList.value = await o.json();
         if (s.ok) sourcesList.value = await s.json();
+        if (d.ok) departmentsList.value = await d.json();
     } catch (e) { console.error('Ошибка справочников', e); }
 };
 
@@ -1103,7 +1176,6 @@ const sumKpi = (rows: any[], target: any) => {
     target.revenue = rows.reduce((s, d) => s + (d.amount_sum || 0), 0);
 };
 
-// Единый пакетный запрос /api/analytics/director-bundle (1 запрос вместо 14)
 const loadAnalytics = async () => {
     const seq = ++loadSeq;
     loading.value = true;
@@ -1118,6 +1190,7 @@ const loadAnalytics = async () => {
         bases.value = data.bases || [];
         dailyStats.value = data.dailyStats || [];
         refusals.value = data.refusals || [];
+        refusalsByProduct.value = data.refusalsByProduct || [];
         silentManagers.value = data.silentManagers || [];
         productsStats.value = data.productsAndCalls?.leadsByProduct || [];
         callsConnectionStats.value = data.productsAndCalls?.callsStats || {};
@@ -1192,6 +1265,7 @@ const openDrilldown = async (managerId: any, baseId: any, metric: string, title:
     if (start) params.append('startDate', start);
     if (end) params.append('endDate', end);
     params.append('metric', metric);
+    if (filters.department_id) params.append('department_id', String(filters.department_id));
     if (managerId) params.append('manager_id', String(managerId));
     if (baseId) params.append('base_id', String(baseId));
     if (filters.okved && !extra.okved) params.append('okved', filters.okved);
@@ -1233,6 +1307,7 @@ const openReasonDetails = async (reason: any) => {
     const params = new URLSearchParams();
     if (start) params.append('startDate', start);
     if (end) params.append('endDate', end);
+    if (filters.department_id) params.append('department_id', String(filters.department_id));
     if (filters.base_id) params.append('base_id', String(filters.base_id));
     if (filters.manager_id) params.append('manager_id', String(filters.manager_id));
     if (filters.source_id) params.append('source_id', filters.source_id);
@@ -1259,11 +1334,11 @@ const download = (csv: string, filename: string) => {
 };
 
 const exportDrilldown = () => {
-    let csv = 'ID;Тип;Ссылка;Дата;Менеджер;База;Источник;Привязка ТМ;Товары (кратко);Товары (полное);Кросс;ОКВЭД;Компания;ИНН;Стадия;Сумма\n';
+    let csv = 'ID;Тип;Ссылка;Дата;Менеджер;База;Источник;Привязка ТМ;Продукт;Товары (кратко);Кросс;ОКВЭД;Компания;ИНН;Стадия;Сумма\n';
     drilldownData.value.forEach(i => {
         csv += [i.b24_id, i.type === 'deal' ? 'Сделка' : 'Лид', b24Link(i.type, i.b24_id),
             formatDateTime(i.created_at), i.manager_name, i.base_name, i.source_name || '',
-            i.tm_reason ? tmReasonLabel(i.tm_reason) : '', formatShortList(i.products_list), i.products_list,
+            i.tm_reason ? tmReasonLabel(i.tm_reason) : '', i.product_name || '', formatShortList(i.products_list),
             i.is_cross_sale ? 'да' : 'нет', i.okved, i.company_title, i.inn, i.stage, i.amount || 0
         ].map(csvCell).join(';') + '\n';
     });
@@ -1282,10 +1357,10 @@ const exportIssues = () => {
 
 const exportReport = () => {
     const { start, end } = getDatesForPeriod(filters.period);
-    const srcLabel = filters.source_id === 'TM'
-        ? 'Все источники ТМ'
-        : (sourcesList.value.find(s => s.id === filters.source_id)?.name || 'Все источники');
-    let csv = `Сводка по компании\nПериод;${start || 'всё время'};${end || ''}\nИсточник;${srcLabel}\nТолько ТМ;${filters.onlyTm ? 'да' : 'нет'}\n\n`;
+    const deptLabel = filters.department_id === 'TM_ALL'
+        ? 'Весь ТМ (Корп + Масс)'
+        : (departmentsList.value.find(d => String(d.id) === String(filters.department_id))?.name || 'Все отделы');
+    let csv = `Сводка по компании\nПериод;${start || 'всё время'};${end || ''}\nОтдел;${deptLabel}\nТолько ТМ;${filters.onlyTm ? 'да' : 'нет'}\n\n`;
     csv += 'KPI\nНаборы;Разговоры;% дозвона;Кач. лиды;Оплаты;Выручка\n';
     csv += [kpiCurrent.calls, kpiCurrent.conversations, connectionRate.value, kpiCurrent.leads, kpiCurrent.deals, kpiCurrent.revenue].map(csvCell).join(';') + '\n\n';
     csv += 'МЕНЕДЖЕРЫ\nСотрудник;Отдел;Звонки;Разговоры;Кач. лиды;Передано;Оплаты;Сумма\n';
@@ -1296,24 +1371,16 @@ const exportReport = () => {
     bases.value.forEach(b => {
         csv += [b.base_name, shortenProductName(b.main_product_name), b.quality_leads, b.paid_deals, b.deals_without_lead || 0, b.main_amount, b.cross_amount, b.unknown_amount, b.amount_sum].map(csvCell).join(';') + '\n';
     });
-    csv += '\nТОВАРНЫЕ ГРУППЫ И ТАРИФЫ\nТоварная группа;Тариф;Сделок;Кол-во;Сумма строк;Оплачено S;Кросс ₽\n';
+    csv += '\nПРОДУКТЫ И ТАРИФЫ\nПродукт;Тариф;Сделок;Кол-во;Сумма строк;Оплачено S;Кросс ₽\n';
     salesByGroup.value.forEach(g => {
-        csv += [g.product_group, 'ИТОГО ПО ГРУППЕ', g.deals_count, g.quantity, g.rows_amount, g.won_amount, g.cross_amount].map(csvCell).join(';') + '\n';
+        csv += [g.product_group, 'ИТОГО ПО ПРОДУКТУ', g.deals_count, g.quantity, g.rows_amount, g.won_amount, g.cross_amount].map(csvCell).join(';') + '\n';
         (g.tariffs || []).forEach((t: any) => {
             csv += [g.product_group, shortenProductName(t.product_name), t.deals_count, t.quantity, t.rows_amount, t.won_amount, t.cross_amount].map(csvCell).join(';') + '\n';
         });
     });
-    csv += '\nОКВЭД\nКод;Название;Лидов передано;Сделок;Оплачено;Конверсия %;Ср. чек;Сумма оплат\n';
-    okvedStats.value.forEach(o => {
-        csv += [o.okved_code, o.okved_name, o.leads_transferred || 0, o.deals_count, o.won_deals, conv(o.won_deals, o.deals_count), o.avg_check || 0, o.won_amount || 0].map(csvCell).join(';') + '\n';
-    });
-    csv += '\nПРИЧИНЫ ОТКАЗОВ\nПричина;Лидов;Доля %\n';
-    refusals.value.forEach(r => {
-        csv += [r.reason_name, r.count, refusalShare(r.count)].map(csvCell).join(';') + '\n';
-    });
-    csv += '\nМОЛЧУНЫ\nМенеджер;Отказов без причины\n';
-    silentManagers.value.forEach(s => {
-        csv += [s.manager_name, s.silent_count].map(csvCell).join(';') + '\n';
+    csv += '\nОТКАЗЫ ПО КОНКУРЕНТАМ ПО ПРОДУКТАМ\nПродукт;Контур;СБИС;Другие конкуренты;Прочие причины;Всего отказов\n';
+    refusalsByProduct.value.forEach(rp => {
+        csv += [rp.product_group, rp.kontur || 0, rp.sbis || 0, rp.other_competitors || 0, rp.other_reasons || 0, rp.total_refusals || 0].map(csvCell).join(';') + '\n';
     });
     download(csv, `Сводка_компании_${start || 'all'}.csv`);
 };
@@ -1352,7 +1419,6 @@ onMounted(() => {
 .sync-warn-text { color: #d35400; font-weight: bold; }
 .sync-ok-text { color: #27ae60; font-weight: bold; }
 
-/* ПАНЕЛЬ ВИТРИНЫ ДАННЫХ */
 .dm-bar { background: #f4f8ff; border: 1px solid #d6e4ff; border-radius: 8px; padding: 9px 14px; font-size: 12px; color: #2c3e50; }
 .dm-bar.running { background: #fffcf5; border-color: #fad7a0; }
 .dm-bar-main { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -1376,10 +1442,10 @@ onMounted(() => {
 .dm-st.ok { background: #eafaf1; color: #1e8449; }
 .dm-st.err { background: #fdedec; color: #c0392b; }
 
-.filters-card { background: white; padding: 18px 20px; border-radius: 10px; border: 1px solid #eee; margin-bottom: 10px; display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; }
-.filter-group { flex: 1; min-width: 160px; display: flex; flex-direction: column; gap: 6px; }
+.filters-card { background: white; padding: 18px 20px; border-radius: 10px; border: 1px solid #eee; margin-bottom: 10px; display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.filter-group { flex: 1; min-width: 150px; display: flex; flex-direction: column; gap: 6px; }
 .filter-group label { font-size: 11px; font-weight: bold; color: #7f8c8d; text-transform: uppercase; letter-spacing: 0.4px; }
-.filter-input { padding: 9px 12px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; background: white; color: #2c3e50; outline: none; width: 100%; box-sizing: border-box; }
+.filter-input { padding: 9px 11px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; background: white; color: #2c3e50; outline: none; width: 100%; box-sizing: border-box; }
 .picker-highlight { border-color: #4c6fff !important; background: #f5f8ff !important; font-weight: bold; }
 .tm-checkbox { display: flex !important; align-items: center; gap: 7px; font-size: 12px !important; font-weight: bold; color: #1e8449 !important; background: #eafaf1; border: 1px solid #a9dfbf; padding: 8px 11px; border-radius: 6px; cursor: pointer; text-transform: none !important; letter-spacing: 0 !important; height: 37px; box-sizing: border-box; }
 .filter-hint { font-size: 12px; color: #d35400; background: #fffcf5; border: 1px solid #fad7a0; border-radius: 6px; padding: 8px 12px; margin: 0 0 15px; }
@@ -1411,20 +1477,30 @@ onMounted(() => {
 .metric-btn.active { background: #9b59b6; color: white; }
 .metric-btn.teal.active { background: #16a085; color: white; }
 .prod-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.prod-search { width: 210px !important; padding: 6px 10px !important; font-size: 12px !important; }
+.prod-mode-sel { width: 215px !important; padding: 6px 10px !important; font-size: 12px !important; font-weight: bold; border-color: #a3e4d7 !important; background: #f4fcf9 !important; color: #117a65 !important; }
+.prod-search { width: 200px !important; padding: 6px 10px !important; font-size: 12px !important; }
 .btn-expand-all { background: #f4f6f7; border: 1px solid #ddd; padding: 6px 11px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; color: #34495e; }
 .btn-expand-all:hover { background: #e8ecee; }
 .chart-container { position: relative; width: 100%; }
 .conn-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px dashed #eee; font-size: 13px; color: #34495e; }
 .conn-row strong { font-size: 17px; }
 .conn-total { margin-top: 12px; font-size: 12px; color: #95a5a6; text-align: right; }
+
 .table-responsive { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.scroll-320 { max-height: 320px; overflow-y: auto; }
-.scroll-420 { max-height: 440px; overflow-y: auto; }
-.data-table { width: 100%; border-collapse: collapse; min-width: 600px; }
+.scroll-320 { max-height: 320px; overflow: auto; }
+.scroll-460 { max-height: 460px; overflow: auto; }
+.data-table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 600px; }
 .data-table th, .data-table td { padding: 10px 12px; border-bottom: 1px solid #f0f0f0; text-align: left; font-size: 13px; white-space: nowrap; }
-.data-table th { background: #f5f6fa; color: #7f8c8d; font-weight: bold; position: sticky; top: 0; z-index: 2; }
-.wrap-cell { white-space: normal !important; word-break: break-word; max-width: 420px; line-height: 1.35; }
+.data-table th { background: #f5f6fa; color: #7f8c8d; font-weight: bold; position: sticky; top: 0; z-index: 3; }
+.data-table th.sticky-col { position: sticky; left: 0; z-index: 5; background: #f5f6fa; box-shadow: 2px 0 6px -2px rgba(0, 0, 0, 0.1); }
+.data-table td.sticky-col { position: sticky; left: 0; z-index: 2; background: #ffffff; box-shadow: 2px 0 6px -2px rgba(0, 0, 0, 0.08); }
+.data-table tbody tr:hover td.sticky-col { background: #f8faff; }
+.group-row td.sticky-col { background: #fafcff; }
+.group-row:hover td.sticky-col { background: #eef6f4; }
+.group-row.expanded td.sticky-col { background: #e8f6f3; }
+
+.wrap-cell { white-space: normal !important; word-break: break-word; max-width: 380px; line-height: 1.35; }
+.prod-short-cell { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .group-row { cursor: pointer; background: #fafcff; transition: background 0.15s; }
 .group-row:hover { background: #eef6f4; }
 .group-row.expanded { background: #e8f6f3; }
@@ -1436,6 +1512,7 @@ onMounted(() => {
 .tariff-name-cell { padding-left: 28px !important; color: #34495e; font-size: 12.5px; }
 .tariff-tree-line { color: #bdc3c7; margin-right: 6px; font-weight: bold; }
 .group-pill { background: #e8f8f5; color: #117a65; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: bold; }
+.comp-share-badge { background: #fdedec; color: #c0392b; padding: 2px 8px; border-radius: 5px; font-size: 11.5px; font-weight: bold; }
 .full-legal-name { font-size: 11px; color: #95a5a6; margin-top: 4px; line-height: 1.35; }
 .interactive-table tbody tr { cursor: pointer; transition: background 0.2s; }
 .interactive-table tbody tr:hover { background: #f8f9fa; }
@@ -1481,5 +1558,5 @@ onMounted(() => {
 .modal-warn { background: #fffcf5; border: 1px solid #f39c12; color: #d35400; padding: 10px 14px; border-radius: 6px; font-size: 13px; margin-bottom: 12px; }
 .deal-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 20px; background: #f8f9fa; padding: 15px; border-radius: 8px; margin-bottom: 15px; font-size: 13px; }
 .totals { display: flex; justify-content: space-between; gap: 15px; flex-wrap: wrap; margin-top: 15px; padding-top: 12px; border-top: 1px solid #eee; font-size: 13px; }
-@media (max-width: 768px) { .filter-group { min-width: 100%; } .prod-search { width: 100% !important; } }
+@media (max-width: 768px) { .filter-group { min-width: 100%; } .prod-search, .prod-mode-sel { width: 100% !important; } }
 </style>

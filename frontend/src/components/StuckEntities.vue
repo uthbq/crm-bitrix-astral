@@ -4,7 +4,7 @@
             <div>
                 <h2 style="margin: 0; color: #2c3e50;">⏳ Зависшие сделки и лиды</h2>
                 <p class="subtitle">
-                    Карточки в работе без движения дольше заданного срока. Наведение на товар показывает полное название, клик — подробные позиции.
+                    Карточки в работе без движения дольше заданного срока. Тип карточки (Сделка / Лид) указан явно; клик по товару открывает позиции.
                 </p>
             </div>
             <div class="header-actions">
@@ -16,27 +16,29 @@
                         🎯 Лиды
                     </button>
                 </div>
-                <button @click="showSettings = !showSettings" class="btn-settings">⚙️ Портал</button>
+                <button @click="showSettings = !showSettings" :class="['btn-settings', { warn: !portalUrl }]">
+                    ⚙️ {{ portalUrl ? 'Портал Б24' : 'Указать портал Б24' }}
+                </button>
             </div>
         </div>
 
         <div v-if="showSettings" class="settings-card">
-            <label class="settings-label">Адрес портала Битрикс24 для ссылок на карточки</label>
+            <label class="settings-label">Адрес портала Битрикс24 для прямых ссылок на сделки и лиды</label>
             <div class="settings-row">
                 <input v-model="portalUrl" placeholder="https://yourcompany.bitrix24.ru" class="filter-input" />
                 <button @click="savePortal" class="btn-save">Сохранить</button>
             </div>
             <small class="settings-hint">
-                Задаётся отдельно от адреса Chatium API и хранится в браузере. Без него ID показывается без ссылки.
+                Хранится в браузере. После сохранения каждый номер #ID становится прямой ссылкой на нужную карточку (сделку или лид) в Б24.
             </small>
         </div>
 
         <div class="filters-card">
-            <div class="filter-group" style="max-width: 115px;">
+            <div class="filter-group" style="max-width: 110px;">
                 <label>От (дней)</label>
                 <input type="number" v-model.number="filters.days" min="1" max="365" @change="loadStuck" class="filter-input" />
             </div>
-            <div class="filter-group" style="max-width: 145px;">
+            <div class="filter-group" style="max-width: 140px;">
                 <label>Давность</label>
                 <select v-model="filters.maxDays" @change="loadStuck" class="filter-input">
                     <option value="30">до 30 дней</option>
@@ -55,6 +57,14 @@
                 </select>
             </div>
             <div class="filter-group">
+                <label>Отдел</label>
+                <select v-model="filters.department_id" @change="loadStuck" class="filter-input">
+                    <option value="TM_ALL">★ Весь ТМ (Корп + Масс)</option>
+                    <option value="">Все отделы (вкл. ОП)</option>
+                    <option v-for="d in departments" :key="d.id" :value="d.id">{{ d.name }}</option>
+                </select>
+            </div>
+            <div class="filter-group">
                 <label>Источник</label>
                 <select v-model="filters.source_id" @change="loadStuck" class="filter-input">
                     <option value="">Все источники</option>
@@ -65,17 +75,12 @@
                 </select>
             </div>
             <div class="filter-group">
-                <label>Отдел</label>
-                <select v-model="filters.department_id" @change="loadStuck" class="filter-input">
-                    <option value="">Все отделы</option>
-                    <option v-for="d in departments" :key="d.id" :value="d.id">{{ d.name }}</option>
-                </select>
-            </div>
-            <div class="filter-group">
                 <label>Менеджер</label>
                 <select v-model="filters.manager_id" @change="loadStuck" class="filter-input">
                     <option value="">Все менеджеры</option>
-                    <option v-for="m in managers" :key="m.id" :value="m.bitrix_id">{{ m.login }}</option>
+                    <option v-for="m in visibleManagers" :key="m.id" :value="m.bitrix_id">
+                        {{ m.login }}<template v-if="m.department_name"> — {{ m.department_name }}</template>
+                    </option>
                 </select>
             </div>
             <div class="filter-group">
@@ -101,7 +106,7 @@
                     </option>
                 </select>
             </div>
-            <div class="filter-group" style="max-width: 95px;">
+            <div class="filter-group" style="max-width: 92px;">
                 <label>Строк</label>
                 <select v-model.number="filters.limit" @change="loadStuck" class="filter-input">
                     <option :value="200">200</option>
@@ -150,21 +155,26 @@
             <div class="table-toolbar">
                 <input v-model="search" placeholder="Поиск по ID, компании, ИНН, менеджеру, базе, товару…" class="filter-input search-input" />
                 <div class="stats-line">
-                    Найдено: <strong>{{ filteredItems.length }}</strong>
-                    <span v-if="filters.entity === 'deals'"> · Кросс-продаж: <strong>{{ crossCount }}</strong></span>
+                    <span v-if="!portalUrl" class="portal-hint" @click="showSettings = true">
+                        🔗 Укажите адрес портала Б24, чтобы ID открывались ссылками
+                    </span>
+                    <span>
+                        {{ filters.entity === 'deals' ? 'Сделок' : 'Лидов' }}: <strong>{{ filteredItems.length }}</strong>
+                        <span v-if="filters.entity === 'deals'"> · Кросс-продаж: <strong>{{ crossCount }}</strong></span>
+                    </span>
                 </div>
             </div>
 
             <div v-if="loading" class="empty">Поиск зависших карточек…</div>
-            <div v-else class="table-responsive">
+            <div v-else class="table-responsive scroll-540">
                 <table class="data-table">
                     <thead>
                         <tr>
-                            <th style="width: 108px;">ID / Простой</th>
+                            <th class="sticky-col" style="width: 132px;">Карточка / Простой</th>
                             <th style="width: 17%;">База / Продукт</th>
-                            <th style="width: 24%;">Товары / тарифы</th>
-                            <th style="width: 20%;">Компания / ИНН</th>
-                            <th style="width: 14%;">Ответственный</th>
+                            <th style="width: 23%;">Товары / тарифы</th>
+                            <th style="width: 19%;">Компания / ИНН</th>
+                            <th style="width: 15%;">Ответственный</th>
                             <th style="width: 15%;">Стадия</th>
                             <th style="width: 96px; text-align: right;">{{ filters.entity === 'deals' ? 'Сумма' : 'Сделок' }}</th>
                         </tr>
@@ -176,11 +186,16 @@
                             </td>
                         </tr>
                         <tr v-for="item in filteredItems" :key="item.entity_type + '-' + item.id">
-                            <td class="cell-id">
+                            <td class="cell-id sticky-col">
                                 <div class="id-line">
                                     <a v-if="b24Link(item)" :href="b24Link(item)" target="_blank" rel="noopener"
-                                       class="id-badge id-link" title="Открыть в Битрикс24">#{{ item.id }}</a>
-                                    <span v-else class="id-badge">#{{ item.id }}</span>
+                                       :class="['id-badge', 'id-link', item.entity_type]"
+                                       :title="`Открыть ${item.entity_type === 'deal' ? 'сделку' : 'лид'} #${item.id} в Битрикс24`">
+                                        {{ item.entity_type === 'deal' ? 'Сделка' : 'Лид' }} #{{ item.id }}
+                                    </a>
+                                    <span v-else :class="['id-badge', item.entity_type]">
+                                        {{ item.entity_type === 'deal' ? 'Сделка' : 'Лид' }} #{{ item.id }}
+                                    </span>
                                 </div>
                                 <div class="stuck-meta">
                                     <span :class="['days-badge', getDaysSeverity(item.days_stuck)]">{{ item.days_stuck }} дн.</span>
@@ -225,6 +240,9 @@
 
                             <td class="cell-wrap">
                                 <div class="primary-text">{{ item.manager_name }}</div>
+                                <div v-if="item.tm_manager_name && item.tm_manager_name !== item.manager_name" class="tm-owner-line">
+                                    ТМ: {{ item.tm_manager_name }}
+                                </div>
                                 <span class="dept-badge">{{ item.department_name }}</span>
                             </td>
 
@@ -246,7 +264,7 @@
 
             <p class="note">
                 Дата последнего контакта берётся из <code>lastActivityAt</code> карточки.
-                По умолчанию скрыты сделки старше 180 дней и сделки вне ТМ — при необходимости переключите «Давность» на «За всё время» или снимите галочку «Только ТМ».
+                По умолчанию показаны карточки отделов ТМ (Корп + Масс) давностью до 180 дней — при необходимости переключите фильтры выше.
             </p>
         </div>
 
@@ -275,12 +293,10 @@
                         </div>
 
                         <div v-if="fieldMismatch" class="modal-warn">
-                            ⚠️ Расхождение: поле «Продукт» в CRM не совпадает с фактическими товарами.
-                            Кросс-продажа определяется по товарам.
+                            ⚠️ Расхождение: поле «Продукт» в CRM не совпадает с фактическими товарами. Кросс-продажа определяется по товарам.
                         </div>
                         <div v-if="!productDeal?.main_product_name" class="modal-warn">
                             ⚠️ У базы не назначен основной продукт — кросс-продажи по этой сделке не определяются.
-                            Назначьте продукт в справочнике баз.
                         </div>
 
                         <div class="table-responsive">
@@ -338,6 +354,8 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue';
 import { API } from '../api';
 import { shortenProductName, shortenProductsList } from '../productFormat';
 
+const isTmDept = (name: any) => /(^|[\s\-_(])(тм|tm|телемаркет)/i.test(String(name || ''));
+
 const items = ref<any[]>([]);
 const departments = ref<any[]>([]);
 const managers = ref<any[]>([]);
@@ -361,7 +379,7 @@ const filters = reactive({
     maxDays: '180',
     sort: 'amount_desc',
     source_id: '',
-    department_id: '',
+    department_id: 'TM_ALL' as string | number,
     manager_id: '',
     base_id: '',
     product_id: '',
@@ -376,6 +394,18 @@ const productsLoading = ref(false);
 const productDeal = ref<any>(null);
 const productRows = ref<any[]>([]);
 
+const visibleManagers = computed(() => {
+    const list = managers.value.filter(u => u.bitrix_id && !String(u.login || '').startsWith('system_bot_'));
+    if (filters.department_id === 'TM_ALL') {
+        const tm = list.filter(u => isTmDept(u.department_name));
+        return tm.length ? tm : list;
+    }
+    if (filters.department_id) {
+        return list.filter(u => String(u.department_id) === String(filters.department_id));
+    }
+    return list;
+});
+
 const compactProducts = (raw: any) => {
     const list = shortenProductsList(raw);
     return {
@@ -389,7 +419,7 @@ const filteredItems = computed(() => {
     if (!q) return items.value;
     return items.value.filter(i =>
         [
-            i.id, i.company_title, i.inn, i.manager_name, i.base_name,
+            i.id, i.company_title, i.inn, i.manager_name, i.tm_manager_name, i.base_name,
             i.products_list, shortenProductsList(i.products_list).join(' '),
             i.product_name, i.okved, i.stage
         ].some(v => String(v ?? '').toLowerCase().includes(q))
@@ -509,7 +539,7 @@ const pollProductsStatus = () => {
                 syncMessage.value = `Готово: проверено ${st.total} сделок (загружено: ${st.complete}, ждут Chatium: ${st.waitingChatium}).`;
                 await loadStuck();
             }
-        } catch { /* ignore */ }
+        } catch {  }
     }, 2000);
 };
 
@@ -550,9 +580,7 @@ const openProducts = async (item: any) => {
             const data = await res.json();
             productDeal.value = data.deal;
             productRows.value = data.rows || [];
-            if (wasUnloaded && data.deal?.products_list !== null) {
-                loadStuck();
-            }
+            if (wasUnloaded && data.deal?.products_list !== null) loadStuck();
         }
     } catch (e) {
         console.error('Ошибка загрузки товаров сделки', e);
@@ -583,28 +611,15 @@ const exportCSV = (full: boolean) => {
     if (filteredItems.value.length === 0) return;
     let csv: string;
     if (full) {
-        csv = 'ID;Сущность;Ссылка;База;Основной продукт;Товары (кратко);Товары (полное);Кросс;ОКВЭД;Компания;ИНН;Ответственный;Отдел;Стадия;Воронка;Последний контакт;Дней без движения;Сумма;Связанных сделок\n';
+        csv = 'ID;Сущность;Ссылка;База;Продукт;Товары (кратко);Товары (полное);Кросс;ОКВЭД;Компания;ИНН;Ответственный;Менеджер ТМ;Отдел;Стадия;Воронка;Последний контакт;Дней без движения;Сумма;Связанных сделок\n';
         filteredItems.value.forEach(i => {
             csv += [
-                i.id,
-                i.entity_type === 'deal' ? 'Сделка' : 'Лид',
-                b24Link(i),
-                i.base_name,
-                shortenProductName(i.product_name),
-                shortenProductsList(i.products_list).join(', '),
-                i.products_list,
-                i.is_cross_sale ? 'да' : 'нет',
-                i.okved,
-                i.company_title,
-                i.inn,
-                i.manager_name,
-                i.department_name,
-                i.stage,
-                i.category_name,
-                formatDate(i.last_contact_at),
-                i.days_stuck,
-                i.amount || 0,
-                i.deals_count ?? ''
+                i.id, i.entity_type === 'deal' ? 'Сделка' : 'Лид', b24Link(i),
+                i.base_name, shortenProductName(i.product_name),
+                shortenProductsList(i.products_list).join(', '), i.products_list,
+                i.is_cross_sale ? 'да' : 'нет', i.okved, i.company_title, i.inn,
+                i.manager_name, i.tm_manager_name || '', i.department_name, i.stage,
+                i.category_name, formatDate(i.last_contact_at), i.days_stuck, i.amount || 0, i.deals_count ?? ''
             ].map(csvCell).join(';') + '\n';
         });
     } else {
@@ -640,6 +655,7 @@ onUnmounted(stopPolling);
 .toggle-btn { background: #ecf0f1; border: none; padding: 9px 16px; border-radius: 6px; cursor: pointer; font-weight: bold; color: #34495e; font-size: 13px; transition: 0.2s; }
 .toggle-btn.active { background: #3498db; color: white; }
 .btn-settings { background: #f4f6f7; border: 1px solid #ddd; padding: 8px 13px; border-radius: 6px; cursor: pointer; color: #34495e; font-size: 13px; font-weight: bold; }
+.btn-settings.warn { background: #fff8ec; border-color: #f39c12; color: #d35400; }
 .btn-settings:hover { background: #e8ecee; }
 .settings-card { background: white; border: 1px solid #eee; border-left: 4px solid #3498db; border-radius: 10px; padding: 14px 18px; margin-bottom: 14px; }
 .settings-label { display: block; font-size: 11px; font-weight: bold; color: #7f8c8d; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 8px; }
@@ -662,39 +678,45 @@ onUnmounted(stopPolling);
 .btn-export { padding: 8px 12px; background: #27ae60; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 12px; white-space: nowrap; }
 .btn-export:hover:not(:disabled) { background: #2ecc71; }
 .btn-export-ids { padding: 8px 10px; background: #f4f6f7; color: #34495e; border: 1px solid #ddd; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 12px; white-space: nowrap; }
-.btn-export-ids:hover:not(:disabled) { background: #e8ecee; }
 .btn-export:disabled, .btn-export-ids:disabled { background: #bdc3c7; color: white; cursor: not-allowed; border-color: #bdc3c7; }
 
 .error-banner { background: #fdedec; border: 1px solid #e74c3c; color: #c0392b; padding: 12px 16px; border-radius: 8px; margin-bottom: 12px; font-size: 13px; }
 .warn-banner { background: #fffcf5; border: 1px solid #f39c12; padding: 12px 16px; border-radius: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; color: #d35400; }
 .warn-sub { display: block; color: #a04000; font-size: 12px; margin-top: 3px; font-weight: normal; }
 .btn-warn { background: #f39c12; color: white; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 12px; white-space: nowrap; }
-.btn-warn:hover:not(:disabled) { background: #e67e22; }
 .btn-warn:disabled { background: #bdc3c7; cursor: not-allowed; }
 .sync-message { font-size: 13px; color: #27ae60; margin-bottom: 12px; font-weight: bold; }
 
 .card { background: white; padding: 16px 18px; border-radius: 10px; border: 1px solid #eee; box-shadow: 0 2px 10px rgba(0,0,0,0.02); }
 .table-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
 .search-input { max-width: 400px; }
-.stats-line { font-size: 13px; color: #7f8c8d; }
+.stats-line { font-size: 13px; color: #7f8c8d; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.portal-hint { font-size: 12px; color: #d35400; background: #fff8ec; border: 1px solid #fad7a0; padding: 4px 10px; border-radius: 6px; cursor: pointer; font-weight: bold; }
 .table-responsive { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.scroll-540 { max-height: 540px; overflow: auto; }
 
-.data-table { width: 100%; border-collapse: collapse; table-layout: fixed; min-width: 820px; }
+.data-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; min-width: 860px; }
 .modal-table { table-layout: auto; min-width: 580px; }
 .data-table th, .data-table td { padding: 9px 10px; border-bottom: 1px solid #f0f0f0; text-align: left; font-size: 12.5px; vertical-align: top; }
-.data-table th { background: #f5f6fa; color: #7f8c8d; font-weight: bold; font-size: 11px; text-transform: uppercase; letter-spacing: 0.3px; }
-.data-table tbody tr:hover { background: #fafcff; }
+.data-table th { background: #f5f6fa; color: #7f8c8d; font-weight: bold; font-size: 11px; text-transform: uppercase; letter-spacing: 0.3px; position: sticky; top: 0; z-index: 3; }
+.data-table th.sticky-col { position: sticky; left: 0; z-index: 5; background: #f5f6fa; box-shadow: 2px 0 6px -2px rgba(0,0,0,.1); }
+.data-table td.sticky-col { position: sticky; left: 0; z-index: 2; background: #ffffff; box-shadow: 2px 0 6px -2px rgba(0,0,0,.08); }
+.data-table tbody tr:hover td { background: #fafcff; }
 .cell-wrap { white-space: normal; word-break: break-word; line-height: 1.35; }
 .cell-id { white-space: nowrap; }
 .primary-text { font-weight: bold; color: #2c3e50; }
+.tm-owner-line { font-size: 11px; color: #1e8449; font-weight: bold; margin-top: 2px; }
 .sub-line { font-size: 11px; color: #7f8c8d; margin-top: 3px; }
 .clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 .id-line { margin-bottom: 5px; }
 .stuck-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.id-badge { background: #e3f2fd; color: #2980b9; padding: 3px 7px; border-radius: 4px; font-weight: bold; font-size: 12px; display: inline-block; }
-.id-link { text-decoration: none; border: 1px solid #bbdefb; cursor: pointer; }
-.id-link:hover { background: #2980b9; color: white; }
+.id-badge { padding: 3px 7px; border-radius: 4px; font-weight: bold; font-size: 11.5px; display: inline-block; }
+.id-badge.deal { background: #e3f2fd; color: #1d6fa5; border: 1px solid #bbdefb; }
+.id-badge.lead { background: #f4ecf7; color: #7d3c98; border: 1px solid #d7bde2; }
+.id-link { text-decoration: none; cursor: pointer; }
+.id-link.deal:hover { background: #2980b9; color: white; }
+.id-link.lead:hover { background: #7d3c98; color: white; }
 
 .goods-list { display: flex; flex-direction: column; gap: 3px; cursor: pointer; }
 .goods-item { color: #2c3e50; font-size: 12px; line-height: 1.3; padding: 2px 6px; background: #f6f8fc; border-radius: 4px; border-left: 2px solid #4c6fff; }
@@ -722,7 +744,7 @@ onUnmounted(stopPolling);
 .note code { background: #f5f6fa; padding: 1px 5px; border-radius: 3px; }
 .full-legal-name { font-size: 11px; color: #95a5a6; margin-top: 4px; line-height: 1.35; }
 
-.modal-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); display: flex; justify-content: center; align-items: center; z-index: 1000; padding: 20px; }
+.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: flex; justify-content: center; align-items: center; z-index: 1000; padding: 20px; }
 .modal-content { background: white; border-radius: 12px; width: 100%; max-width: 950px; max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
 .modal-header { display: flex; justify-content: space-between; align-items: center; padding: 18px 20px; border-bottom: 1px solid #eee; }
 .btn-close { background: none; border: none; font-size: 20px; cursor: pointer; color: #7f8c8d; }

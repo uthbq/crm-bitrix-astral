@@ -3,7 +3,6 @@ import 'dotenv/config';
 process.env.BACKFILL_CLI = '1';
 process.env.ENTITY_LINKS_AUTO = process.env.ENTITY_LINKS_AUTO || 'off';
 process.env.DADATA_AUTOPILOT = process.env.DADATA_AUTOPILOT || 'off';
-// Разовая догрузка может быть агрессивнее фонового режима сервера
 process.env.API_MAX_CONCURRENCY = process.env.API_MAX_CONCURRENCY || '24';
 process.env.API_MIN_GAP_MS = process.env.API_MIN_GAP_MS || '40';
 

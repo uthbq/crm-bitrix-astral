@@ -215,7 +215,7 @@ export function applyStage1Schema(db: Database.Database): void {
 
   ensureUnique(db, 'ux_daily_stats_slice', 'daily_stats',
     ['date', 'manager_id', 'base_id', 'product_id', 'work_type'],
-    () => { db.exec('DELETE FROM daily_stats'); }); // производные данные, пересчитаются
+    () => { db.exec('DELETE FROM daily_stats'); });
 
   ensureUnique(db, 'ux_calls_bitrix', 'calls', ['bitrix_call_id'], () => {
     db.exec(`DELETE FROM calls WHERE id NOT IN (SELECT MAX(id) FROM calls GROUP BY bitrix_call_id)`);

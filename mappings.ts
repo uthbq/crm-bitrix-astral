@@ -12,11 +12,13 @@ export const MAPPING_ROLES = [
   { role: 'lead_import',         entity: 'lead', kind: 'status', required: true,  heuristic: true,
     label: 'Импорт / Поступило', hint: 'Исключается из знаменателя конверсий. Можно выбрать несколько статусов.' },
   { role: 'lead_talked',         entity: 'lead', kind: 'field',  required: false, heuristic: false,
-    label: 'Поле «Поговорили с ЛПР»', hint: 'Пользовательское поле карточки лида (и значение списка, если нужно). Включает конверсии по ЛПР.' },
+    label: 'Поговорили с ЛПР (вкл. «Дожим на ТМ ЛПРа»)', hint: 'Поле/статус карточки лида (например, «Дожим на ТМ ЛПРа»). Включает конверсии по ЛПР.' },
+  { role: 'lead_dumping',        entity: 'lead', kind: 'field',  required: false, heuristic: false,
+    label: 'Демпинг (не прошли 1-й отбор по цене)', hint: 'Учитывается в поговоривших с ЛПР, исключается из знаменателя конверсии и выделяется отдельно в отчётах.' },
   { role: 'lead_lpr_interested', entity: 'lead', kind: 'field',  required: false, heuristic: false,
-    label: 'Поле «Заинтересованный ЛПР»', hint: 'Пользовательское поле карточки лида (и значение списка) для конверсии «Заинтересованные ЛПР / Разговоры с ЛПР».' },
+    label: 'Поле «Заинтересованный ЛПР»', hint: 'Пользовательское поле/статус для конверсии «Заинтересованные ЛПР / Разговоры с ЛПР».' },
   { role: 'lead_callback',       entity: 'lead', kind: 'field',  required: false, heuristic: true,
-    label: 'Поле «Перезвонить»', hint: 'Пользовательское поле карточки лида (или статус с «перезвон») для показателя «+N перезвонить».' },
+    label: 'Перезвонить («Перезвонить ЛПР» / «Перезвонить Секретарь»)', hint: 'Поля или статусы перезвона — оба учитываются в показателе «+N перезвонить».' },
   { role: 'lead_quality',        entity: 'lead', kind: 'status', required: true,  heuristic: true,
     label: 'Качественный лид', hint: 'Бизнес-критерий: разговор с ЛПР + готовность к демо/КП. Статус или поле со значением.' },
   { role: 'lead_transfer',       entity: 'lead', kind: 'status', required: true,  heuristic: false,
@@ -146,6 +148,17 @@ export function talkedStatusCodes(): string[] {
   return [...mappedCodes('lead_talked', 'lead')].filter(c => CODE_RE.test(c));
 }
 
+export function dumpingStatusCodes(): string[] {
+  const mapped = [...mappedCodes('lead_dumping', 'lead')].filter(c => CODE_RE.test(c));
+  if (mapped.length) return mapped;
+  if (!ALLOW_HEURISTICS) return [];
+  const rows = db.prepare(`
+    SELECT id FROM b24_lead_statuses
+    WHERE norm_name(COALESCE(name, '')) LIKE '%демпинг%'
+  `).all() as any[];
+  return rows.map(r => String(r.id)).filter(c => CODE_RE.test(c));
+}
+
 export function interestedLprStatusCodes(): string[] {
   return [...mappedCodes('lead_lpr_interested', 'lead')].filter(c => CODE_RE.test(c));
 }
@@ -191,7 +204,7 @@ function resolvedTmSourceIds(): string[] {
           set.add(id);
         }
       }
-    } catch { /* ignore */ }
+    } catch {  }
   }
 
   const ids = [...set];
@@ -208,10 +221,10 @@ export function tmSourceSql(alias = 'd'): string {
 export function tmDealSql(alias = 'd'): string {
   return `(
     ${alias}.lead_id IS NOT NULL
+    OR ${alias}.tm_manager_id IS NOT NULL
     OR ${alias}.tm_mark = 1
     OR ${tmSourceSql(alias)}
-    OR (${alias}.base_source = 'own_segment' AND ${alias}.base_id IS NOT NULL
-        AND EXISTS (SELECT 1 FROM leads l_seg WHERE l_seg.base_id = ${alias}.base_id))
+    OR (${alias}.base_source = 'own_segment' AND ${alias}.base_id IS NOT NULL)
     OR (${alias}.inn IS NOT NULL AND ${alias}.inn <> ''
         AND EXISTS (SELECT 1 FROM leads l_tm WHERE l_tm.inn = ${alias}.inn))
   )`;
@@ -253,8 +266,9 @@ export function mappingStatus() {
       { metric: 'conversation_duration', reason: 'API не подтверждает длительность: endTime − startTime не считается разговором' },
       ...(has('lead_quality') ? [] : [{ metric: 'quality_leads', reason: 'Не заданы коды качественного лида — применена эвристика S/сконвертирован' }]),
       ...(has('lead_transfer') ? [] : [{ metric: 'transfers', reason: 'Событие передачи не определено — показаны сконвертированные лиды' }]),
-      ...(has('lead_talked') ? [] : [{ metric: 'lpr_talks', reason: 'Ожидает добавления поля «Поговорили с ЛПР» в Битрикс24 и настройки в «Соответствиях»' }]),
-      ...(has('lead_lpr_interested') ? [] : [{ metric: 'lpr_interested', reason: 'Ожидает добавления поля «Заинтересованный ЛПР» в Битрикс24 и настройки в «Соответствиях»' }]),
+      ...(has('lead_talked') ? [] : [{ metric: 'lpr_talks', reason: 'Ожидает добавления поля «Дожим на ТМ ЛПРа» в Б24 и настройки в «Соответствиях»' }]),
+      ...(has('lead_dumping') ? [] : [{ metric: 'dumping', reason: 'Ожидает добавления поля «Демпинг» в Б24 (учитывается в ЛПР, исключается из конверсии)' }]),
+      ...(has('lead_lpr_interested') ? [] : [{ metric: 'lpr_interested', reason: 'Ожидает добавления поля «Заинтересованный ЛПР» в Б24 и настройки в «Соответствиях»' }]),
       ...(has('deal_payment_stage') ? [] : [{ metric: 'payments', reason: 'Источник подтверждения оплаты не задан — оплаты по успешным стадиям (S)' }])
     ]
   };
